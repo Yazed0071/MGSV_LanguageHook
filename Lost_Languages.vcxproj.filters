@@ -18,6 +18,12 @@
     <ClInclude Include="framework.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="include\LoaderConfig.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="include\XInput13Proxy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="pch.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -51,6 +57,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="dllmain.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\loader\XInput13Proxy.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="pch.cpp">
@@ -101,6 +110,12 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\tpp\ui\menu\impl\MenuSystemImpl\GetTipsLangBlockPath.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\fox\gk\subtitles\SubtitleLanguageOverride.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\tpp\ui\menu\KeySettingEvCall_SubtitleLanguage.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\fox\gk\subtitles\SubtitlesBinaryCollector_StreamLineLimit.cpp">
@@ -343,6 +358,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\tpp\ui\ModelNodeText\ArabicScrollReversal.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\tpp\ui\utility\UiCommonNewMark_TutorialArrow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

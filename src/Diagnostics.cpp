@@ -7,7 +7,12 @@ namespace
 {
     constexpr char SETTINGS_FILE[] = "MGSV_ExtendedLanguage.ini";
     constexpr char SETTINGS_SECTION[] = "Debug";
+#ifdef _DEBUG
     constexpr char SETTINGS_KEY[] = "Diagnostics";
+#else
+    // Release stays quiet by default; allow an explicit live troubleshooting run.
+    constexpr char SETTINGS_KEY[] = "ReleaseDiagnostics";
+#endif
 
     std::atomic<int> gDiagnostics{ -1 };
 
@@ -28,7 +33,6 @@ namespace
 
 bool RL_DiagnosticsEnabled()
 {
-#ifdef _DEBUG
     int value = gDiagnostics.load(std::memory_order_relaxed);
     if (value < 0)
     {
@@ -36,7 +40,4 @@ bool RL_DiagnosticsEnabled()
         gDiagnostics.store(value, std::memory_order_relaxed);
     }
     return value != 0;
-#else
-    return false;
-#endif
 }

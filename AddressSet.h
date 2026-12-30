@@ -217,6 +217,7 @@ struct AddressSet
     uintptr_t Material_BindParameter = 0;
     uintptr_t AvatarEdit_CameraOffset = 0;
     uintptr_t TppUIBinoSubjective_UpdateMic = 0;
+    uintptr_t UiCommonNewMark_DisplayOn = 0;
 };
 
 extern GameBuild gGameBuild;

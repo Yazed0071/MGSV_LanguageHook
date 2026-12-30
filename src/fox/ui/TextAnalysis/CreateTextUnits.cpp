@@ -10,6 +10,8 @@
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
+#include "SubtitleLanguageOverride.h"
+#include "MissionIntroFont.h"
 
 using IsArabLanguage_t = bool(__cdecl*)();
 using CreateTextUnits_t = int(__fastcall*)(
@@ -168,6 +170,20 @@ static bool MovePercentSignsBeforeNumbers(std::string& text)
         moved = true;
     }
     return moved;
+}
+
+static bool ReplaceUnsupportedDialogueQuotes(std::string& text)
+{
+    bool changed = false;
+    for (size_t i = 0; (i = text.find("\xC2", i)) != std::string::npos; ++i)
+    {
+        if (i + 1 < text.size() && (uint8_t(text[i + 1]) == 0xAB || uint8_t(text[i + 1]) == 0xBB))
+        {
+            text.replace(i, 2, 1, '"');
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 static bool RewriteInlineRuby(std::string& text)
@@ -1243,7 +1259,16 @@ static int CreateTextUnitsArabic(
     int maxUnits)
 {
     const CreateTextUnitsScope scope;
-    const bool arabic = IsArabicSafe();
+    const bool subtitle = RL_IsArabicSubtitleFont(fontId);
+    const ArabicSubtitleGlyphScope captionScope(subtitle);
+    const bool uiArabic = IsArabicSafe();
+    const bool arabic = uiArabic || subtitle;
+    struct RestoreRubyMode
+    {
+        bool needed;
+        bool previous;
+        ~RestoreRubyMode() { if (needed) SetArabicRubyAbove(previous); }
+    } restoreRuby{subtitle, uiArabic};
     SetArabicRubyAbove(arabic);
     if (arabic)
     {
@@ -1286,6 +1311,8 @@ static int CreateTextUnitsArabic(
         text = &original[0];
         NotePercentMoved(original);
     }
+    if (subtitle && !MissionIntro::Current() && ReplaceUnsupportedDialogueQuotes(original))
+        text = const_cast<char*>(PersistentHarakatText(std::string(original)));
     if (RestoreCrLfOrder(original))
         text = &original[0];
     if ((flags & FLAG_INLINE_RUBY) && RewriteInlineRuby(original))
@@ -1440,7 +1467,7 @@ static void __fastcall hkTextUnitSetting(
     uint64_t extra,
     uint64_t color)
 {
-    if (tCreateTextUnitsDepth == 0 && text && HasArabicTextSafe(text) && IsArabicSafe())
+    if (tCreateTextUnitsDepth == 0 && text && HasArabicTextSafe(text) && (IsArabicSafe() || RL_IsInArabicSubtitleGlyphScope()))
     {
         std::string attached(text);
         if (!IsAttachedText(attached) && AttachHarakatToLetters(attached))

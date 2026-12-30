@@ -29,8 +29,9 @@ namespace
 
     static constexpr size_t OFF_ROW_INDEX = 0x08;
     static constexpr size_t OFF_NAME_TEXT_ARRAY = 0x68;
-    static constexpr size_t kMaxRowIndex = 64;
+    static constexpr size_t kNumberedRowCount = 3;
     static constexpr size_t kMaxRowTextBytes = 256;
+    static constexpr uint64_t kLoadoutLabelLangId = 0x78132E85FD78ull;
 }
 
 /* Checks Arabic state safely. */
@@ -109,52 +110,6 @@ static std::string TrimAscii(const std::string& s)
         --end;
 
     return s.substr(start, end - start);
-}
-
-/* Returns true if the string is ASCII digits only. */
-static bool IsAsciiDigitsOnly(const std::string& s)
-{
-    if (s.empty())
-        return false;
-
-    for (char c : s)
-    {
-        if (!std::isdigit(static_cast<unsigned char>(c)))
-            return false;
-    }
-
-    return true;
-}
-
-static std::string RewriteLeadingNumberToBack(const std::string& src)
-{
-    if (src.empty())
-        return src;
-
-    size_t start = 0;
-    while (start < src.size() && std::isspace(static_cast<unsigned char>(src[start])) != 0)
-        ++start;
-
-    size_t numberEnd = start;
-    while (numberEnd < src.size() && std::isdigit(static_cast<unsigned char>(src[numberEnd])) != 0)
-        ++numberEnd;
-
-    if (numberEnd == start)
-        return src;
-
-    if (numberEnd >= src.size())
-        return src;
-
-    if (std::isspace(static_cast<unsigned char>(src[numberEnd])) == 0)
-        return src;
-
-    const std::string number = src.substr(start, numberEnd - start);
-    const std::string rest = TrimAscii(src.substr(numberEnd));
-
-    if (rest.empty() || !IsAsciiDigitsOnly(number))
-        return src;
-
-    return rest + " " + number;
 }
 
 static std::string RewriteTrailingNumberToFront(const std::string& src)
@@ -254,7 +209,7 @@ static void SwapSelectorRowNumber(void* thisPtr)
     uint32_t index = 0;
     if (!SafeReadU32Loadout(base + OFF_ROW_INDEX, index))
         return;
-    if (index >= kMaxRowIndex)
+    if (index >= kNumberedRowCount)
         return;
 
     void* textArray = nullptr;
@@ -273,7 +228,16 @@ static void SwapSelectorRowNumber(void* thisPtr)
     if (!SafeReadCString(text, kMaxRowTextBytes, before) || before.empty())
         return;
 
-    const std::string after = RewriteLeadingNumberToBack(before);
+    // The standard selector generates exactly "<localized label> <row+1>".
+    // Custom loadout names use the same renderer, including names with digits.
+    char label[kMaxRowTextBytes] = {};
+    if (!RL_ReadLangValue(kLoadoutLabelLangId, label, sizeof(label)))
+        return;
+    const std::string expected = std::string(label) + " " + std::to_string(index + 1);
+    if (before != expected)
+        return;
+
+    const std::string after = RewriteTrailingNumberToFront(before);
     if (after == before)
         return;
 

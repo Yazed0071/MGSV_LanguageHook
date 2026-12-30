@@ -20,5 +20,6 @@ namespace LanguageProfileKeys
 bool InstallLanguageProfile(HMODULE hGame);
 bool __cdecl RL_IsRightToLeft();
 bool __cdecl RL_UsesArabicScript();
+bool RL_ReadInterfaceCode(char (&out)[8]);
 bool RL_ReadLangValue(uint64_t langId, char* out, size_t size);
 const char* RL_LangText(uint64_t langId);

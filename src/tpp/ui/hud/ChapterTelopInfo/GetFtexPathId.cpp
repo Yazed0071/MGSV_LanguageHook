@@ -12,15 +12,17 @@
 // - The caller expects RAX to point to the output buffer and dereferences it
 //
 // Behavior:
-// - If current language is Arabic, write Arabic chapter texture id into
+// - For Arabic menus or Arabic subtitles, write the chapter texture id into
 //   *chapterTexture and return chapterTexture
-// - Otherwise call the original function unchanged
+// - In other Subtitles Only modes, ask the native chapter selector for the
+//   localized texture and fall back to the original when it is unavailable.
 
 #include <windows.h>
 #include <cstdint>
 #include "MinHook.h"
 #include "log.h"
 #include "AddressSet.h"
+#include "SubtitleLanguageOverride.h"
 
 bool FoxAssetExists(uint64_t code);
 
@@ -168,8 +170,8 @@ static uint64_t GetArabicChapterTextureForCode(uint8_t chapterCode)
 
 // ------------------------------------------------------------
 // Function: hkGetFtexPathId
-// Overrides chapter texture selection only when the current language
-// is Arabic. Otherwise uses stock behavior.
+// The chapter card is cinematic in either Arabic mode. The original
+// selection remains authoritative for unrecognized mod chapter codes.
 // Params:
 // - param1: original RCX passthrough
 // - chapterTexture: output pointer
@@ -193,12 +195,30 @@ static uint64_t* __fastcall hkGetFtexPathId(
         return nullptr;
     }
 
-    if (!IsArabicSafe())
+    if (!IsArabicSafe() && (chapterCode >= _countof(kArabicChapterTextureIds) || !RL_UsesArabicSubtitleLayout()))
     {
-        if (oGetFtexPathId)
-            return oGetFtexPathId(param1, chapterTexture, chapterCode, language);
-
-        return chapterTexture;
+        // The stock chapter selector accepts StrCode32(en/fr/es/pt/it/de/
+        // ru/ja/cht/kor), independent of the three-letter interface codes.
+        // Reuse the selected edition's own texture only for an English card.
+        constexpr uint32_t codes[] = {
+            0x82EA8947, 0x4F7A3E15, 0x3790F7CD, 0x5F3BC4B9, 0xCCFC3A95, 0xC1D17CB2,
+            0, 0x275A3BF7, 0xE6B0C7F9, 0x0D03FA48, 0xCE7D2A71
+        };
+        if (!oGetFtexPathId)
+            return chapterTexture;
+        if (chapterCode < 4 && static_cast<uint32_t>(language) == codes[0] && RL_SelectedSubtitleFontReady())
+        {
+            const unsigned selected = static_cast<unsigned>(RL_SelectedSubtitleLanguage());
+            if (selected > 0 && selected < _countof(codes) && codes[selected])
+            {
+                uint64_t localized = 0;
+                const auto* result = oGetFtexPathId(param1, &localized, chapterCode, static_cast<int>(codes[selected]));
+                if (result == &localized && localized && localized != UINT64_MAX &&
+                    FoxAssetExists(localized) && SafeWriteU64(chapterTexture, localized))
+                    return chapterTexture;
+            }
+        }
+        return oGetFtexPathId(param1, chapterTexture, chapterCode, language);
     }
 
     const uint64_t arabicTexture = GetArabicChapterTextureForCode(chapterCode);

@@ -6,6 +6,7 @@
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
+#include "MissionIntroFont.h"
 
 namespace
 {
@@ -247,7 +248,7 @@ static void PinRowRightEdge(void* thisPtr, void* line)
     CallSetTranslateX(renderer, parent, base + ANCHOR_FROM_BASE + offsetX - width * WIDTH_TO_TRANSLATE);
 }
 
-static void ApplyRtlTyping(void* thisPtr, void* line)
+static void ApplyRtlTyping(void* thisPtr, void* line, bool story)
 {
     uint8_t state = 0;
     if (!ReadU8(reinterpret_cast<uint8_t*>(line) + LINE_STATE, state) || state != STATE_TYPING)
@@ -280,9 +281,15 @@ static void ApplyRtlTyping(void* thisPtr, void* line)
             char* visible = reinterpret_cast<char*>(line) + LINE_VISIBLE;
 
             uint32_t suffixStart = 0;
-            if (CallGlyphByteLen(langSvc, source, total - reveal, suffixStart) &&
-                CopyTail(visible, source, suffixStart))
+            if (CallGlyphByteLen(langSvc, source, total - reveal, suffixStart) && suffixStart < SOURCE_CAPACITY)
             {
+                if (story)
+                {
+                    const auto* start = reinterpret_cast<const uint8_t*>(source);
+                    suffixStart = static_cast<uint32_t>(MissionIntro::NumberStart(start, start + suffixStart) - start);
+                }
+                if (!CopyTail(visible, source, suffixStart))
+                    return;
                 if (nodeA)
                     CallSetText(renderer, nodeA, region, visible);
                 if (nodeB)
@@ -296,9 +303,10 @@ static uint64_t __fastcall hkUpdateText(void* thisPtr, void* line)
 {
     const uint64_t ret = gOrigUpdateText ? gOrigUpdateText(thisPtr, line) : 0;
 
-    if (thisPtr && line && IsArabicSafe())
+    const bool story = thisPtr && MissionIntro::IsStoryRow(line);
+    if (thisPtr && line && (story || IsArabicSafe()))
     {
-        ApplyRtlTyping(thisPtr, line);
+        ApplyRtlTyping(thisPtr, line, story);
         PinRowRightEdge(thisPtr, line);
     }
 

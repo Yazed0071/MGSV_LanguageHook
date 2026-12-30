@@ -11,6 +11,7 @@
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
+#include "SubtitleLanguageOverride.h"
 
 const char* FindFullArabicStaffName(const char* text);
 const char* PercentFirstDirectText(const char* text);
@@ -240,6 +241,13 @@ namespace
     void __fastcall hkSettingTextUnit(void* unit, const char* text, void* fontGroup, uint64_t fontId, uint64_t a5,
                                       uint64_t a6, uint64_t a7)
     {
+        const bool caption = RL_IsArabicSubtitleFont(static_cast<uint32_t>(fontId));
+        const ArabicSubtitleGlyphScope captionScope(caption);
+        if (caption)
+        {
+            oSettingTextUnit(unit, text, fontGroup, fontId, a5, a6, a7);
+            return;
+        }
         if (const char* full = FindFullArabicStaffName(text))
         {
             text = full;
@@ -289,6 +297,11 @@ const char* FindFullArabicStaffName(const char* text)
     std::lock_guard<std::mutex> lk(gNamesMtx);
     const auto it = gClippedToFull.find(key);
     return it == gClippedToFull.end() ? nullptr : it->second;
+}
+
+bool RL_HasArabicSubtitleSingleTextScope()
+{
+    return gTargetSettingTextUnit != nullptr;
 }
 
 bool InstallStaffFullNameArabicHooks(HMODULE hGame)

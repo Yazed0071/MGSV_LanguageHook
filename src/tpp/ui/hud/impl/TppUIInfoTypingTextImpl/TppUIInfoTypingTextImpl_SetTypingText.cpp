@@ -8,6 +8,9 @@
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
+#include "MissionIntroFont.h"
+#include "SubtitleLanguageOverride.h"
+#include <atomic>
 
 namespace
 {
@@ -209,11 +212,120 @@ static void ApplyArabicTypingRows(void* thisPtr)
     }
 }
 
+namespace
+{
+    // In the native five-row table, the story scripts register two consecutive
+    // 'lang' rows (4/5). The birthday date, standalone platform/location HUD
+    // and mission continuation rows are different commands.
+    constexpr size_t kInfoRowStride = 0x1E0;
+    constexpr uint32_t kLangCommand = 0x52C62C72;
+    constexpr uint64_t kMotherBase = 0x8695576C16EEull;
+    constexpr uint64_t kQuietFirst = 0x7FEEA63B7C4Cull;
+    constexpr uint64_t kQuietSecond = 0xDC9852DC2981ull;
+    // UI_hud_trop_msncmn rows four and five, both foreground and shadow.
+    constexpr uint32_t kStoryNodeNames[2][2] = {
+        { 0x1DCDB7D9, 0x6D7D1932 }, { 0x73674AA2, 0x5A62083B }
+    };
+    std::atomic<const void*> gStoryRows[2]{};
+
+    bool StoryPair(uint64_t first, uint64_t second)
+    {
+        if (first == kQuietFirst)
+            return second == kQuietSecond;
+        if (first != kMotherBase)
+            return false;
+        switch (second)
+        {
+        case 0x08EA51035546ull: // Room 101
+        case 0xF793B33B46CDull: // Battle Gear hangar
+        case 0x79B5A8990557ull: // Command Platform
+        case 0x33B6A614015Full: // Medical Platform
+        case 0x078EC2064E97ull: // R&D Platform
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    bool ReadStoryRequest(uint8_t* self, uint64_t (&ids)[2], uint8_t* (&rows)[2], void* (&nodes)[2][2])
+    {
+        __try
+        {
+            const auto* info = *reinterpret_cast<const uint8_t* const*>(self + 0x48);
+            bool eligible = info != nullptr;
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                rows[i] = self + 0x70 + (3 + i) * kInfoRowStride;
+                nodes[i][0] = *reinterpret_cast<void**>(rows[i] + 0x20);
+                nodes[i][1] = *reinterpret_cast<void**>(rows[i] + 0x28);
+                if (!eligible)
+                    continue;
+                const auto* command = info + (3 + i) * 0x18;
+                eligible = rows[i][0] == 1 && nodes[i][0] && nodes[i][1] &&
+                           *reinterpret_cast<const uint32_t*>(command) == 1 &&
+                           *reinterpret_cast<const uint32_t*>(command + 4) == kLangCommand;
+                ids[i] = *reinterpret_cast<const uint64_t*>(command + 8) & 0xFFFFFFFFFFFFull;
+                for (unsigned j = 0; eligible && j < 2; ++j)
+                {
+                    const auto* node = static_cast<const uint8_t*>(nodes[i][j]);
+                    eligible = *reinterpret_cast<const uint32_t*>(node + 0x6C) == kStoryNodeNames[i][j] &&
+                               *reinterpret_cast<const uint32_t*>(node + 0x9C) == 0x71051440;
+                }
+            }
+            return eligible && StoryPair(ids[0], ids[1]);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    void ApplyStoryRows(void* self)
+    {
+        uint64_t keys[2]{};
+        uint8_t* rows[2]{};
+        void* nodes[2][2]{};
+        const char* labels[2]{};
+        const bool pair = ReadStoryRequest(static_cast<uint8_t*>(self), keys, rows, nodes);
+        bool translated = pair && RL_SelectedSubtitleFontReady();
+        if (translated)
+        {
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                const auto* source = reinterpret_cast<const char*>(rows[i] + 0x30);
+                labels[i] = MissionIntro::StoryRowText(keys[i], source);
+                if (!labels[i] || std::strlen(labels[i]) >= 200)
+                    translated = false;
+            }
+        }
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            const void* previous = gStoryRows[i].exchange(translated ? rows[i] : nullptr);
+            if (!translated && (!previous || previous != rows[i]))
+                continue;
+            if (translated)
+                SafeWriteCString(reinterpret_cast<char*>(rows[i] + 0x30), 200, labels[i]);
+            // SetTypingText fills the 200-byte source before any measurement.
+            // State 1 of UpdateText counts the new UTF-8 text on the next tick.
+            for (void* node : nodes[i])
+                MissionIntro::SetNodeSlot(node, translated, 4 + i);
+        }
+    }
+}
+
+bool MissionIntro::IsStoryRow(const void* line)
+{
+    return line && (gStoryRows[0].load() == line || gStoryRows[1].load() == line) &&
+           RL_ArabicSubtitleFontReady();
+}
+
 /* Hook for TppUIInfoTypingTextImpl::SetTypingText(this). */
 static bool __fastcall hkTppUIInfoTypingTextImpl_SetTypingText(void* thisPtr)
 {
     const bool result = gOrigSetTypingText ? gOrigSetTypingText(thisPtr) : false;
 
+    if (result && thisPtr)
+        ApplyStoryRows(thisPtr);
     if (IsArabicSafe())
         ApplyArabicTypingRows(thisPtr);
 

@@ -11,6 +11,8 @@
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
+#include "SubtitleLanguageOverride.h"
+#include "WeaponNameSpacing.h"
 
 void* GetModelNodeTextVtable();
 void WriteArabicAuditLine(const char* line);
@@ -173,8 +175,11 @@ namespace
     uint64_t __fastcall hkSetTextUnits(uint8_t* node, void* units, uint32_t count, uint64_t a4, uint64_t a5, uint64_t a6,
                                        uint64_t a7, uint64_t a8)
     {
+        const WeaponNameSpacing::Scope weaponName(node);
+        const ArabicSubtitleCaptionStyleScope captionStyle(node);
+        const ArabicSubtitleGlyphScope glyphScope(RL_IsArabicSubtitleNode(node));
         const uint64_t result = oSetTextUnits(node, units, count, a4, a5, a6, a7, a8);
-        if (node)
+        if (node && gDiagnostics)
             RememberText(node);
         return result;
     }
@@ -307,6 +312,26 @@ namespace
                     capture, modelIndex, model, count, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9],
                     p[10], p[11], p[12], p[13], p[14], p[15], drawFlags);
         Emit(header);
+        __try
+        {
+            const uint8_t* root = *reinterpret_cast<const uint8_t* const*>(model + 0x80);
+            _snprintf_s(header, sizeof(header), _TRUNCATE,
+                        "[UiInspect] #%d m%d component=%08X root80=%08X node0=%08X\n",
+                        capture, modelIndex, *reinterpret_cast<const uint32_t*>(model + 0x20),
+                        root ? *reinterpret_cast<const uint32_t*>(root + NODE_NAME) : 0,
+                        count && nodes[0] ? *reinterpret_cast<const uint32_t*>(nodes[0] + NODE_NAME) : 0);
+            Emit(header);
+            const uint8_t* owner = *reinterpret_cast<const uint8_t* const*>(model + 0x38);
+            for (int depth = 0; owner && depth < 8; ++depth)
+            {
+                _snprintf_s(header, sizeof(header), _TRUNCATE,
+                            "[UiInspect] #%d m%d owner%d=%p type=%u name=%08X\n", capture, modelIndex,
+                            depth, owner, owner[0x4A], *reinterpret_cast<const uint32_t*>(owner + 0x20));
+                Emit(header);
+                owner = *reinterpret_cast<const uint8_t* const*>(owner + 0x38);
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
         for (uint32_t i = 0; i < count; ++i)
             DumpNode(capture, modelIndex, nodes, count, i, textVtable);
     }
@@ -507,8 +532,8 @@ namespace
         {
             PollKey();
             PollPages(model);
-            Capture(model, static_cast<const float*>(matrix));
-            AutoSnapshot(model, static_cast<const float*>(matrix));
+            Capture(model, static_cast<const float*>(drawParam));
+            AutoSnapshot(model, static_cast<const float*>(drawParam));
         }
         return result;
     }
@@ -517,6 +542,11 @@ namespace
     {
         return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(hGame) + (va - IDA_IMAGE_BASE));
     }
+}
+
+bool RL_HasArabicSubtitleLayoutScope()
+{
+    return gSetTextUnitsTarget != nullptr;
 }
 
 bool InstallUiInspectorHook(HMODULE hGame)
@@ -548,10 +578,6 @@ bool InstallUiInspectorHook(HMODULE hGame)
     InitArabicLayoutMirror(hGame);
     InitLayoutDirectionRestore(hGame);
     gDiagnostics = RL_DiagnosticsEnabled();
-    if (!gDiagnostics)
-    {
-        return true;
-    }
     if (gAddr.ModelNodeText_SetTextUnits)
     {
         void* setText = Resolve(hGame, gAddr.ModelNodeText_SetTextUnits);
@@ -560,9 +586,10 @@ bool InstallUiInspectorHook(HMODULE hGame)
             MH_EnableHook(setText) == MH_OK)
             gSetTextUnitsTarget = setText;
         else
-            Log("[UiInspect] text cache hook not installed - F8 texts may show shared buffers.\n");
+            Log("[UiInspect] subtitle layout and F8 text cache hook not installed.\n");
     }
-    Log("[UiInspect] press F8 to log every UI model on screen; Arabic list layouts mirrored.\n");
+    if (gDiagnostics)
+        Log("[UiInspect] press F8 to log every UI model on screen; Arabic list layouts mirrored.\n");
     return true;
 }
 

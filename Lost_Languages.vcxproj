@@ -71,6 +71,20 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <!-- Leave ordinary developer builds unchanged. Release variants use separate objects. -->
+  <PropertyGroup Condition="'$(VrlLoader)' != ''">
+    <OutDir>$(ProjectDir)x64\$(Configuration)\variants\$(VrlLoader)\</OutDir>
+    <IntDir>$(OutDir)obj\</IntDir>
+    <TargetExt>.dll</TargetExt>
+    <TargetName>V_Restored_Languages</TargetName>
+    <VrlLoaderKind Condition="'$(VrlLoader)' == 'dinput8'">0</VrlLoaderKind>
+    <VrlLoaderKind Condition="'$(VrlLoader)' == 'xinput1_3'">1</VrlLoaderKind>
+    <VrlLoaderKind Condition="'$(VrlLoader)' == 'asi'">2</VrlLoaderKind>
+    <VrlLoaderKind Condition="'$(VrlLoader)' == 'plugin'">3</VrlLoaderKind>
+    <TargetName Condition="'$(VrlLoader)' == 'dinput8'">dinput8</TargetName>
+    <TargetName Condition="'$(VrlLoader)' == 'xinput1_3'">xinput1_3</TargetName>
+    <TargetExt Condition="'$(VrlLoader)' == 'asi'">.asi</TargetExt>
+  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
@@ -151,6 +165,8 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="AddressSet.h" />
+    <ClInclude Include="include\LoaderConfig.h" />
+    <ClInclude Include="include\XInput13Proxy.h" />
     <ClInclude Include="framework.h" />
     <ClInclude Include="include\FoxHashes.h" />
     <ClInclude Include="include\HookUtils.h" />
@@ -162,11 +178,15 @@
     <ClInclude Include="include\MinHook.h" />
     <ClInclude Include="include\MinHookBatch.h" />
     <ClInclude Include="include\LanguageProfile.h" />
+    <ClInclude Include="include\SubtitleLanguageOverride.h" />
+    <ClInclude Include="include\SubtitleLanguagePolicy.h" />
+    <ClInclude Include="include\SubtitleDisplayOption.h" />
     <ClInclude Include="pch.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="AddressSet.cpp" />
     <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="src\loader\XInput13Proxy.cpp" />
     <ClCompile Include="include\FoxHashes.cpp" />
     <ClCompile Include="include\log.cpp" />
     <ClCompile Include="pch.cpp">
@@ -243,6 +263,8 @@
     <ClCompile Include="src\tpp\ui\menu\impl\MbDvcSideOpsCallbackImpl\MbDvcSideOpsCallbackImpl_UpdateInformationTextBox.cpp" />
     <ClCompile Include="src\tpp\ui\menu\impl\MbDvcSideOpsRecordCallFunc\MbDvcSideOpsRecordCallFunc_ViewRecord.cpp" />
     <ClCompile Include="src\tpp\ui\menu\impl\MenuSystemImpl\GetTipsLangBlockPath.cpp" />
+    <ClCompile Include="src\fox\gk\subtitles\SubtitleLanguageOverride.cpp" />
+    <ClCompile Include="src\tpp\ui\menu\KeySettingEvCall_SubtitleLanguage.cpp" />
     <ClCompile Include="src\fox\gk\subtitles\SubtitlesBinaryCollector_StreamLineLimit.cpp" />
     <ClCompile Include="src\fox\gk\subtitles\SubtitlesBlockControllerDataBody_KeepAreaSubtitles.cpp" />
     <ClCompile Include="SetLuaFunctions.cpp" />
@@ -268,11 +290,21 @@
     <ClCompile Include="src\tpp\ui\menu\impl\MbDvcResourceRecord\MbDvcResourceRecord_LayoutAmountColumn.cpp" />    <ClCompile Include="src\fox\ui\Font\Font_CreateText.cpp" />
     <ClCompile Include="src\tpp\ui\lang\UnkLoadUIDefaultDataFunc.cpp" />
     <ClCompile Include="src\tpp\ui\ModelNodeText\ArabicScrollReversal.cpp" />
+    <ClCompile Include="src\tpp\ui\utility\UiCommonNewMark_TutorialArrow.cpp" />
   </ItemGroup>
   <ItemGroup>
     <Library Include="lib\libMinHook.x64.lib" />
     <Library Include="lib\libMinHook.x86.lib" />
   </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(VrlLoader)' != ''">
+    <ClCompile>
+      <PreprocessorDefinitions>VRL_LOADER_KIND=$(VrlLoaderKind);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <Target Name="ValidateLoaderVariant" BeforeTargets="PrepareForBuild" Condition="'$(VrlLoader)' != ''">
+    <Error Condition="'$(Platform)' != 'x64'" Text="Release loader variants require Platform=x64." />
+    <Error Condition="'$(VrlLoaderKind)' == ''" Text="VrlLoader must be dinput8, xinput1_3, asi, or plugin." />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

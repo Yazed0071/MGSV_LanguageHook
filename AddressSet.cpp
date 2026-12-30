@@ -218,6 +218,7 @@ static const AddressSet kEnglish = {
     0x140276B70ull, // Material_BindParameter (fox::gr::Material::BindParameter(material, nameHash32, const Vector4*): mesh node material +0xA8, params +0xC8, name table +0xD0)
     0x1423CFAB0ull, // AvatarEdit_CameraOffset (16-byte constant (-0.13, 0.03, 0, 0) read once by SpecialEventActionImpl::StateAvatarEdit at 0x14128747E: camera target offset in the head locator's frame; x decides the screen side of the head)
     0x1415E3620ull, // TppUIBinoSubjective_UpdateMic (per-frame directional-mic meter: bar meshes this+0x5E8/+0x5F0 fill shader param (0, f), peak mark this+0x5F8 x = this+0x9A0 + 2.7)
+    0x14086D020ull, // UiCommonNewMark_DisplayOn (notice flags this+0; bit 2 selects tutorial arrow, UV U=0.75 on mesh this+0x18 and shadow this+0x20)
 };
 
 static const AddressSet kJapanese = {
@@ -429,6 +430,7 @@ static const AddressSet kJapanese = {
     0x140277120ull, // Material_BindParameter (listing match 44/44, EN+0x5B0; called by the mesh parameter binder at JP 0x141DC5D70)
     0x1423CFCE0ull, // AvatarEdit_CameraOffset (EN+0x230; same 16 bytes, read by the same code at JP 0x1412874AE)
     0x1415E3630ull, // TppUIBinoSubjective_UpdateMic (EN+0x10; 24/24 mnemonics match)
+    0x14086CF70ull, // UiCommonNewMark_DisplayOn (EN-0xB0; same prologue, tutorial flag and mesh offsets)
 };
 
 static std::wstring GetModuleDirectory(HMODULE hModule)

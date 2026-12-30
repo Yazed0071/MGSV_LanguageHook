@@ -325,10 +325,24 @@ namespace
         return path.substr(0, slash + 1);
     }
 
-    // Looked in: the DLL's own folder, then the game folder's plugins\, then the game folder itself. Some plugin
-    // loaders run a copy of the DLL from somewhere else (under Proton, a hashed __plugin*.dll next to the exe), and
-    // the table must still be found where it was installed. When the DLL runs from the game folder itself, that
-    // folder is only tried last, so a leftover copy there never wins over the one installed in plugins\.
+    bool IsRootInstalledModule(HMODULE module)
+    {
+        wchar_t buffer[MAX_PATH] = {};
+        const DWORD length = GetModuleFileNameW(module, buffer, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH)
+            return false;
+        const std::wstring path(buffer, length);
+        const size_t slash = path.find_last_of(L"\\/");
+        const std::wstring name = path.substr(slash == std::wstring::npos ? 0 : slash + 1);
+        return _wcsicmp(name.c_str(), L"dinput8.dll") == 0 ||
+               _wcsicmp(name.c_str(), L"xinput1_3.dll") == 0 ||
+               _wcsicmp(name.c_str(), L"V_Restored_Languages.asi") == 0;
+    }
+
+    // Prefer the module's own folder, then the game's plugins\ and game folder.
+    // A copied/renamed plugin (for example Proton's __plugin*.dll beside the exe)
+    // must still prefer plugins\ over a leftover root table. The named root
+    // release formats instead ship their matching table beside their module.
     std::vector<std::wstring> TableCandidates()
     {
         std::wstring selfDir;
@@ -339,7 +353,8 @@ namespace
         const std::wstring exeDir = DirectoryOf(nullptr);
 
         std::vector<std::wstring> dirs;
-        if (!selfDir.empty() && (exeDir.empty() || _wcsicmp(selfDir.c_str(), exeDir.c_str()) != 0))
+        if (!selfDir.empty() && (exeDir.empty() || _wcsicmp(selfDir.c_str(), exeDir.c_str()) != 0 ||
+                                IsRootInstalledModule(self)))
             dirs.push_back(selfDir);
         if (!exeDir.empty())
         {
@@ -472,6 +487,18 @@ namespace
             table.byPath[file.path].push_back(i);
             for (uint32_t c = 0; c < file.compCount; ++c)
                 table.compsByName[table.comps[file.firstComp + c].name].push_back(file.firstComp + c);
+        }
+        // Keep legacy packs and their byte checks intact. The running game
+        // identifies these members by the actual path ID, including in UILBs.
+        struct Alias { uint64_t legacy, actual; };
+        static constexpr Alias aliases[] = {
+#include "LegacyLayoutPaths.inc"
+        };
+        for (const auto& alias : aliases)
+        {
+            const auto found = table.byPath.find(alias.legacy);
+            if (found != table.byPath.end())
+                table.byPath.emplace(alias.actual, found->second); // Never shadow a native entry.
         }
         return true;
     }
@@ -737,12 +764,36 @@ namespace
         return true;
     }
 
-    bool SwapFloats(uint8_t* field, const float* from, const float* to, int count)
+    bool SwapFloats(uint8_t* field, const float* from, const float* to, int count, bool rotation = false)
     {
-        if (!NearAll(reinterpret_cast<const float*>(field), from, count))
-            return false;
-        std::memcpy(field, to, size_t(count) * sizeof(float));
-        return true;
+        // Quaternion coordinates are coupled, so rotations must still match as a whole.
+        if (rotation)
+        {
+            if (!NearAll(reinterpret_cast<const float*>(field), from, count))
+                return false;
+            std::memcpy(field, to, size_t(count) * sizeof(float));
+            return true;
+        }
+
+        // The game can animate Y/Z or resize text after the layout is loaded. Only
+        // compare and replace coordinates that actually differ between directions.
+        float* current = reinterpret_cast<float*>(field);
+        bool changed = false;
+        for (int i = 0; i < count; ++i)
+        {
+            if (from[i] == to[i])
+                continue;
+            if (!(std::fabs(current[i] - from[i]) <= TOLERANCE))
+                return false;
+            changed = true;
+        }
+        if (changed)
+        {
+            for (int i = 0; i < count; ++i)
+                if (from[i] != to[i])
+                    current[i] = to[i];
+        }
+        return changed;
     }
 
     bool SwapByte(uint8_t* field, const float* from, const float* to)
@@ -799,7 +850,7 @@ namespace
                     changed = SwapFloats(node + NODE_SCALE, from, to, 3);
                     break;
                 case NODE_KIND_ROTATION:
-                    changed = SwapFloats(node + NODE_ROTATION, from, to, 4);
+                    changed = SwapFloats(node + NODE_ROTATION, from, to, 4, true);
                     break;
                 case NODE_KIND_LINE_ALIGN:
                     text = true;
@@ -894,7 +945,7 @@ namespace
             case FIELD_SCALE:
                 return SwapFloats(node + NODE_SCALE, from, to, 3);
             case FIELD_ROTATION:
-                return SwapFloats(node + NODE_ROTATION, from, to, 4);
+                return SwapFloats(node + NODE_ROTATION, from, to, 4, true);
             default:
                 return false;
             }
@@ -1060,11 +1111,11 @@ namespace
         if (info.file >= 0 && info.mixed && table.files[info.file].nodeCount != 0)
             writes += ConvertNodes(table, table.files[info.file], view.nodes, view.count, view.data, rightToLeft,
                                    first);
+        // A sibling tree pass can visit this model before its runtime mirror has
+        // been undone. Retry placements on its own draw, just as we do for nodes.
+        writes += ConvertPlacements(table, model, rightToLeft);
         if (first)
-        {
-            writes += ConvertPlacements(table, model, rightToLeft);
             EnsureAnimations(table, model, rightToLeft);
-        }
         if (writes > 0)
             gConvertedValues.fetch_add(static_cast<uint32_t>(writes), std::memory_order_relaxed);
         return first;
@@ -1153,7 +1204,7 @@ namespace
             WalkTree(table, top, rightToLeft, epoch);
     }
 
-    uint32_t UpdateDirection(bool rightToLeft)
+    uint32_t UpdateDirection(const Table& table, bool rightToLeft)
     {
         const int current = rightToLeft ? 1 : 0;
         int previous = gDirection.load(std::memory_order_relaxed);
@@ -1161,9 +1212,26 @@ namespace
             return gEpoch.load(std::memory_order_relaxed);
         if (previous < 0)
         {
-            if (RL_LayoutPackSeen())
+            if (!RL_LayoutPackSeen())
+                return 0;
+            // Startup may have loaded Arabic menus before the subtitles-only
+            // choice applied English resources, all before the first draw.
+            bool needsRestore = false;
+            for (uint32_t i = 0; !rightToLeft && i < table.packCount; ++i)
+            {
+                uint64_t tick = 0;
+                bool loadedRtl = false;
+                if (RL_LayoutPackLoad(table.packs[i].code, tick, loadedRtl) && loadedRtl)
+                {
+                    needsRestore = true;
+                    break;
+                }
+            }
+            if (!needsRestore)
+            {
                 gDirection.compare_exchange_strong(previous, current);
-            return gEpoch.load(std::memory_order_relaxed);
+                return gEpoch.load(std::memory_order_relaxed);
+            }
         }
         if (!gDirection.compare_exchange_strong(previous, current))
             return gEpoch.load(std::memory_order_relaxed);
@@ -1292,7 +1360,7 @@ namespace
     uint64_t __fastcall hkReadLayout(void* resource, void* package, void* outLayout, void* animationFiles)
     {
         const Table* table = gTable.load(std::memory_order_acquire);
-        if (table && resource && gEpoch.load(std::memory_order_relaxed) != 0)
+        if (table && resource && UpdateDirection(*table, RL_IsRightToLeft()) != 0)
             PrepareLayout(*table, static_cast<const uint8_t*>(resource), package);
         const uint64_t result = oReadLayout(resource, package, outLayout, animationFiles);
         if (table && resource)
@@ -1430,7 +1498,7 @@ void RestoreLayoutDirection(uint8_t* model, bool afterMirror)
     if (!model || !table)
         return;
     const bool rightToLeft = RL_IsRightToLeft();
-    const uint32_t epoch = UpdateDirection(rightToLeft);
+    const uint32_t epoch = UpdateDirection(*table, rightToLeft);
     if (epoch == 0 || rightToLeft == afterMirror)
         return;
     if (ProcessModel(*table, model, rightToLeft, epoch))

@@ -86,6 +86,11 @@ bool InitFoxAssetExists(HMODULE hGame)
     return true;
 }
 
+bool FoxAssetLookupReady()
+{
+    return gLocatePath != nullptr;
+}
+
 bool FoxAssetExists(uint64_t code)
 {
     if (!code)

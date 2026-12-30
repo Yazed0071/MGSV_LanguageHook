@@ -10,6 +10,7 @@
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
+#include "SubtitleLanguageOverride.h"
 
 namespace
 {
@@ -46,6 +47,7 @@ namespace
     constexpr size_t REC_YOFF = 13;
     constexpr size_t REC_FLAGS = 14;
 
+    constexpr size_t REQ_KEY = 0x00;
     constexpr size_t REQ_PLANE = 0x04;
     constexpr size_t REQ_FLAGS = 0x06;
     constexpr size_t REQ_ATLAS_X = 0x08;
@@ -774,8 +776,14 @@ namespace
                                 const uint8_t* request)
     {
         oRasterize(render, pitch, height, mapped, request);
-        if (!mapped || !request || !(request[REQ_FLAGS] & (JOINS_LEFT | JOINS_RIGHT)) || !IsArabicSafe())
+        if (!mapped || !request || !(request[REQ_FLAGS] & (JOINS_LEFT | JOINS_RIGHT)))
             return;
+        if (!IsArabicSafe())
+        {
+            const auto* atlas = Field<const void*>(request, REQ_ATLAS);
+            if (!atlas || !RL_IsArabicSubtitleCacheGlyph(Field<uint32_t>(request, REQ_KEY), atlas))
+                return;
+        }
         if (ContinueJoins(pitch & 0xFFFF, mapped, request) && !gLoggedJoin.exchange(true))
             Log("[ArabicGlyphs] joined letters continue into their neighbours in the glyph cache\n");
     }
@@ -783,7 +791,10 @@ namespace
     void __fastcall hkGlyphMetrics(float* out, const uint8_t* glyph, float halfTexelU, float halfTexelV, float scale)
     {
         oGlyphMetrics(out, glyph, halfTexelU, halfTexelV, scale);
-        if (!out || !glyph || !IsArabicSafe())
+        if (!out || !glyph)
+            return;
+        const uint32_t cacheKey = Field<uint32_t>(glyph, 0);
+        if (!IsArabicSafe() && !RL_IsArabicSubtitleCacheGlyph(cacheKey))
             return;
 
         out[QUAD_U0] += halfTexelU;
@@ -791,7 +802,7 @@ namespace
         out[QUAD_U1] -= halfTexelU;
         out[QUAD_V1] -= halfTexelV;
 
-        const uint32_t cp = *reinterpret_cast<const uint32_t*>(glyph) & CODEPOINT_MASK;
+        const uint32_t cp = cacheKey & CODEPOINT_MASK;
         if (!IsArabicMark(cp))
         {
             tBaseCenter = out[QUAD_XOFF] + out[QUAD_WIDTH] * 0.5f - out[QUAD_ADVANCE];

@@ -10,6 +10,7 @@
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
+#include "SubtitleLanguageOverride.h"
 
 using IsArabLanguage_t = bool(__cdecl*)();
 using StoreTextData_t = uint64_t(__fastcall*)(
@@ -440,8 +441,9 @@ static void ApplyArabicRubyGroup(uint8_t* node, bool arabic)
 
 static void __fastcall hkSetupRubyFontGroupInfo(uint8_t* node, uint8_t* info)
 {
+    const ArabicSubtitleCaptionStyleScope captionStyle(node);
     if (node)
-        ApplyArabicRubyGroup(node, IsArabicSafe());
+        ApplyArabicRubyGroup(node, IsArabicSafe() || RL_IsArabicSubtitleNode(node));
     oSetupRubyFontGroupInfo(node, info);
 }
 
@@ -537,7 +539,7 @@ static uint64_t __fastcall hkStoreTextData(
         return result;
     }
 
-    if (!IsArabicSafe())
+    if (!IsArabicSafe() && !RL_IsArabicSubtitleNode(node))
     {
         tRubyBase = {};
         tRubyRow = {};

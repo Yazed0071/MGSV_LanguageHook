@@ -7,6 +7,7 @@
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
+#include "SubtitleLanguageOverride.h"
 
 namespace
 {
@@ -54,6 +55,8 @@ namespace
 
     bool IsArabicSafe()
     {
+        if (RL_UsesArabicSubtitleLayout())
+            return true;
         if (!gIsArabLanguage)
             return false;
         __try

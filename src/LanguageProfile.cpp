@@ -278,6 +278,11 @@ namespace
     }
 }
 
+bool RL_ReadInterfaceCode(char (&out)[8])
+{
+    return ReadCodeText(out);
+}
+
 bool RL_ReadLangValue(uint64_t langId, char* out, size_t size)
 {
     if (!gGetLangText || !out || size == 0)

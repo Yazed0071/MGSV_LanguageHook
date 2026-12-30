@@ -8,10 +8,8 @@
 #include "MinHook.h"
 #include "log.h"
 #include "AddressSet.h"
-
-#define VRL_ENABLE_AUTO_INIT_THREAD 1
-#define VRL_ENABLE_DINPUT8_PROXY 1
-#define VRL_PROXY_ONLY_IF_NAMED_DINPUT8 1
+#include "LoaderConfig.h"
+#include "XInput13Proxy.h"
 
 bool InstallLanguageProfile(HMODULE hGame);
 bool InstallGameLangStateKeepCJKHook(HMODULE hGame);
@@ -27,6 +25,11 @@ bool InitAvatarEditCameraMirror(HMODULE hGame);
 void ShutdownAvatarEditCameraMirror();
 bool InstallUnkLoadTppPartsLangFpkArabicFixHook(HMODULE hGame);
 bool InstallGetTipsLangBlockPathHook(HMODULE hGame);
+#include "SubtitleLanguageOverride.h"
+#include "SubtitleDisplayOption.h"
+
+bool RL_HasArabicSubtitleDrawScope();
+
 bool InstallSubtitleStreamLineLimit(HMODULE hGame);
 void RemoveSubtitleStreamLineLimit();
 bool InstallSubtitleAreaPackKeeper(HMODULE hGame);
@@ -94,6 +97,7 @@ bool InstallPauseHelpRefreshHelpPageArabicHook(HMODULE hGame);
 bool InstallPauseHelpRefreshHeaderTextArabicHook(HMODULE hGame);
 bool InstallUiUtilitySetPadButtonPromptArabicHook(HMODULE hGame);
 bool InstallGradeMarkRtlHook(HMODULE hGame);
+bool InstallTutorialArrowDirectionHook(HMODULE hGame);
 bool InstallLongArabicAnnounceTextHook(HMODULE hGame);
 bool InstallUiInspectorHook(HMODULE hGame);
 bool InstallActSetTextUpdateArabicAlignHook(HMODULE hGame);
@@ -172,6 +176,7 @@ void RemovePauseHelpRefreshHelpPageArabicHook();
 void RemovePauseHelpRefreshHeaderTextArabicHook();
 void RemoveUiUtilitySetPadButtonPromptArabicHook();
 void RemoveGradeMarkRtlHook();
+void RemoveTutorialArrowDirectionHook();
 void RemoveLongArabicAnnounceTextHook();
 void RemoveUiInspectorHook();
 void RemoveActSetTextUpdateArabicAlignHook();
@@ -194,10 +199,10 @@ namespace
 #if VRL_ENABLE_DINPUT8_PROXY
 
 #pragma comment(linker, "/EXPORT:DirectInput8Create=ProxyDirectInput8Create")
-#pragma comment(linker, "/EXPORT:DllCanUnloadNow=ProxyDllCanUnloadNow")
-#pragma comment(linker, "/EXPORT:DllGetClassObject=ProxyDllGetClassObject")
-#pragma comment(linker, "/EXPORT:DllRegisterServer=ProxyDllRegisterServer")
-#pragma comment(linker, "/EXPORT:DllUnregisterServer=ProxyDllUnregisterServer")
+#pragma comment(linker, "/EXPORT:DllCanUnloadNow=ProxyDllCanUnloadNow,PRIVATE")
+#pragma comment(linker, "/EXPORT:DllGetClassObject=ProxyDllGetClassObject,PRIVATE")
+#pragma comment(linker, "/EXPORT:DllRegisterServer=ProxyDllRegisterServer,PRIVATE")
+#pragma comment(linker, "/EXPORT:DllUnregisterServer=ProxyDllUnregisterServer,PRIVATE")
 #pragma comment(linker, "/EXPORT:GetdfDIJoystick=ProxyGetdfDIJoystick")
 
 using DirectInput8Create_t = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
@@ -294,13 +299,37 @@ static bool LoadRealDInput8IfNeeded(HMODULE hModule)
         return false;
     }
 
-    gRealDInput8 = LoadLibraryW(realPath);
-    if (!gRealDInput8)
+    HMODULE module = LoadLibraryW(realPath);
+    if (!module)
     {
         Log("[DLL] Failed to load real dinput8.dll.\n");
         return false;
     }
 
+    // An override can resolve the system request back to this proxy. Reject
+    // both a direct self-load and a backend forwarding an export back here.
+    if (module == hModule)
+    {
+        Log("[DLL] System dinput8.dll resolved to this proxy; refusing recursive forwarding.\n");
+        FreeLibrary(module);
+        return false;
+    }
+    constexpr const char* exports[] = {
+        "DirectInput8Create", "DllCanUnloadNow", "DllGetClassObject",
+        "DllRegisterServer", "DllUnregisterServer", "GetdfDIJoystick"
+    };
+    for (const char* name : exports)
+    {
+        const FARPROC target = GetProcAddress(module, name);
+        if (target && target == GetProcAddress(hModule, name))
+        {
+            Log("[DLL] System dinput8.dll export %s resolved to this proxy; refusing recursive forwarding.\n", name);
+            FreeLibrary(module);
+            return false;
+        }
+    }
+
+    gRealDInput8 = module;
     if (!ResolveRealDInput8Exports())
     {
         Log("[DLL] Failed to resolve real dinput8 exports.\n");
@@ -440,14 +469,43 @@ static void InstallStartupHooks(HMODULE hGame)
     if (!InstallGetTipsLangBlockPathHook(hGame))
         Log("[DLL] Failed: InstallGetTipsLangBlockPathHook\n");
 
-    if (!InstallSubtitleStreamLineLimit(hGame))
+    const bool subtitleStream = InstallSubtitleStreamLineLimit(hGame);
+    if (!subtitleStream)
         Log("[DLL] Failed: InstallSubtitleStreamLineLimit\n");
 
-    if (!InstallSubtitleAreaPackKeeper(hGame))
+    const bool subtitleKeeper = InstallSubtitleAreaPackKeeper(hGame);
+    if (!subtitleKeeper)
         Log("[DLL] Failed: InstallSubtitleAreaPackKeeper\n");
 
-    if (!InstallArabicGlyphRenderingHooks(hGame))
+    const bool subtitleGlyphs = InstallArabicGlyphRenderingHooks(hGame);
+    if (!subtitleGlyphs)
         Log("[DLL] Failed: InstallArabicGlyphRenderingHooks\n");
+
+    const bool captionWrap = InstallCreateTextUnitsArabicWrapHook(hGame);
+    if (!captionWrap)
+        Log("[DLL] Failed: InstallCreateTextUnitsArabicWrapHook\n");
+
+    const bool captionRuby = InstallArabicRubyLayoutHook(hGame);
+    if (!captionRuby)
+        Log("[DLL] Failed: InstallArabicRubyLayoutHook\n");
+
+    if (!InstallUiInspectorHook(hGame))
+        Log("[DLL] Failed: InstallUiInspectorHook\n");
+
+    if (!InstallModelNodeTextDrawArabicAlignHook(hGame))
+        Log("[DLL] Failed: InstallModelNodeTextDrawArabicAlignHook\n");
+
+    if (!InstallStaffFullNameArabicHooks(hGame))
+        Log("[DLL] Failed: InstallStaffFullNameArabicHooks\n");
+
+    if (!subtitleStream || !subtitleKeeper || !subtitleGlyphs || !captionWrap || !captionRuby || !RL_HasArabicSubtitleDrawScope() ||
+        !InstallSubtitleLanguageOverride(hGame))
+        Log("[DLL] Arabic subtitles-only routing unavailable\n");
+    else if (!InstallSubtitleDisplayOption(hGame))
+    {
+        RemoveSubtitleLanguageOverride();
+        Log("[DLL] Arabic subtitles-only Display setting unavailable\n");
+    }
 }
 
 static void InstallAll(HMODULE hGame)
@@ -557,14 +615,8 @@ static void InstallAll(HMODULE hGame)
     if (!InstallArabicScrollReversalHook(hGame))
         Log("[DLL] Failed: InstallArabicScrollReversalHook\n");
 
-    if (!InstallCreateTextUnitsArabicWrapHook(hGame))
-        Log("[DLL] Failed: InstallCreateTextUnitsArabicWrapHook\n");
-
     if (!InstallGetUTF8TextFromBackArabicRevealHook(hGame))
         Log("[DLL] Failed: InstallGetUTF8TextFromBackArabicRevealHook\n");
-
-    if (!InstallArabicRubyLayoutHook(hGame))
-        Log("[DLL] Failed: InstallArabicRubyLayoutHook\n");
 
     if (!InstallEpilogueControllerSetupAssetArabicHook(hGame))
         Log("[DLL] Failed: InstallEpilogueControllerSetupAssetArabicHook\n");
@@ -625,20 +677,14 @@ static void InstallAll(HMODULE hGame)
     if (!InstallGradeMarkRtlHook(hGame))
         Log("[DLL] Failed: InstallGradeMarkRtlHook\n");
 
+    if (!InstallTutorialArrowDirectionHook(hGame))
+        Log("[DLL] Failed: InstallTutorialArrowDirectionHook\n");
+
     if (!InstallLongArabicAnnounceTextHook(hGame))
         Log("[DLL] Failed: InstallLongArabicAnnounceTextHook\n");
 
-    if (!InstallUiInspectorHook(hGame))
-        Log("[DLL] Failed: InstallUiInspectorHook\n");
-
     if (!InstallActSetTextUpdateArabicAlignHook(hGame))
         Log("[DLL] Failed: InstallActSetTextUpdateArabicAlignHook\n");
-
-    if (!InstallModelNodeTextDrawArabicAlignHook(hGame))
-        Log("[DLL] Failed: InstallModelNodeTextDrawArabicAlignHook\n");
-
-    if (!InstallStaffFullNameArabicHooks(hGame))
-        Log("[DLL] Failed: InstallStaffFullNameArabicHooks\n");
 
     if (!InstallServerLanguageFallbackHooks(hGame))
         Log("[DLL] Failed: InstallServerLanguageFallbackHooks\n");
@@ -655,6 +701,7 @@ static void InstallAll(HMODULE hGame)
     if (!InstallFntHarakatHook(hGame))
         Log("[DLL] Failed: InstallFntHarakatHook\n");
 
+
 }
 
 static void RemoveAll()
@@ -670,6 +717,8 @@ static void RemoveAll()
     RemoveArabicPackRedirectHook();
     ShutdownAvatarEditCameraMirror();
     RemoveGetTipsLangBlockPathHook();
+    RemoveSubtitleDisplayOption();
+    RemoveSubtitleLanguageOverride();
     RemoveSubtitleStreamLineLimit();
     RemoveSubtitleAreaPackKeeper();
     RemoveDisplayTimerEvCallSetDisplayTextHook();
@@ -731,6 +780,7 @@ static void RemoveAll()
     RemovePauseHelpRefreshHeaderTextArabicHook();
     RemoveUiUtilitySetPadButtonPromptArabicHook();
     RemoveGradeMarkRtlHook();
+    RemoveTutorialArrowDirectionHook();
     RemoveLongArabicAnnounceTextHook();
     RemoveUiInspectorHook();
     RemoveActSetTextUpdateArabicAlignHook();
@@ -789,11 +839,21 @@ static DWORD WINAPI InitThread(LPVOID)
     BeginHookBatch();
     InstallStartupHooks(hGame);
     const int startupApplied = EndHookBatch();
+    if (startupApplied != MH_OK)
+    {
+        RemoveSubtitleDisplayOption();
+        RemoveSubtitleLanguageOverride();
+    }
     Log("[DLL] start-up loader hooks switched on first (MinHook %d)\n", startupApplied);
 
     BeginHookBatch();
     InstallAll(hGame);
     const int applied = EndHookBatch();
+    if (applied != MH_OK)
+    {
+        RemoveSubtitleDisplayOption();
+        RemoveSubtitleLanguageOverride();
+    }
     Log("[DLL] all other hooks switched on in one pass (MinHook %d)\n", applied);
 
     gInitialized.store(true);
@@ -816,6 +876,9 @@ static void UninstallAll(bool processTerminating)
 
     #if VRL_ENABLE_DINPUT8_PROXY
     FreeRealDInput8();
+    #endif
+    #if VRL_ENABLE_XINPUT13_PROXY
+    FreeRealXInput13();
     #endif
 
     if (gInstanceRecord)
@@ -897,10 +960,16 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved)
         wchar_t otherCopy[MAX_PATH] = {};
         gIdleCopy = !ClaimProcessInstance(hModule, otherCopy, _countof(otherCopy));
 
-        #if VRL_ENABLE_DINPUT8_PROXY
+        #if VRL_ENABLE_DINPUT8_PROXY || VRL_ENABLE_XINPUT13_PROXY
         if (!gIdleCopy)
             InitLog(2, false);
+        #endif
+        #if VRL_ENABLE_DINPUT8_PROXY
         if (!LoadRealDInput8IfNeeded(hModule))
+            return FALSE;
+        #endif
+        #if VRL_ENABLE_XINPUT13_PROXY
+        if (!LoadRealXInput13())
             return FALSE;
         #endif
 
@@ -928,6 +997,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved)
             #if VRL_ENABLE_DINPUT8_PROXY
             if (!lpReserved)
                 FreeRealDInput8();
+            #endif
+            #if VRL_ENABLE_XINPUT13_PROXY
+            if (!lpReserved)
+                FreeRealXInput13();
             #endif
             return TRUE;
         }

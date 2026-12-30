@@ -6,6 +6,8 @@
 #include "MinHook.h"
 #include "log.h"
 #include "AddressSet.h"
+#include "MissionIntroFont.h"
+#include "SubtitleLanguageOverride.h"
 
 namespace
 {
@@ -70,6 +72,23 @@ namespace
         return count;
     }
 
+    // The native reveal takes a UTF-8 suffix. If its boundary lands inside
+    // an ASCII number, expose that number together (14:06, 1,900, 1984).
+    // Only the copy length changes. The event's counters and timing do not.
+    int RevealIntroNumber(const uint8_t* src, int total, int count)
+    {
+        if (count <= 0 || count >= total)
+            return count;
+        const uint8_t* edge = src;
+        for (int skip = total - count; skip > 0; --skip)
+        {
+            ++edge;
+            while ((*edge & 0xC0) == 0x80)
+                ++edge;
+        }
+        return count + static_cast<int>(edge - MissionIntro::NumberStart(src, edge));
+    }
+
     uint64_t __fastcall hkGetUTF8TextFromBack(char* dst, int dstSize, const uint8_t* src, int count)
     {
         if (!src)
@@ -92,6 +111,10 @@ namespace
             Log("[GetUTF8TextFromBack] %s: %d -> %d chars\n",
                 requested < total ? "telop caption completed" : "reveal clamped", requested, count);
         }
+
+        if (telop && MissionIntro::Current() && MissionIntro::Current()->enabled &&
+            RL_UsesArabicSubtitleLayout() && MissionIntro::IsTranslatedLine(reinterpret_cast<const char*>(src)))
+            count = RevealIntroNumber(src, total, count);
 
         return gOrigGetUTF8TextFromBack(dst, dstSize, src, count);
     }

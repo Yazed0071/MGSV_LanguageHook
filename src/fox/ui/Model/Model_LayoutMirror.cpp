@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
@@ -18,10 +19,19 @@ namespace
     using SetTranslateX_t = void(__fastcall*)(void* uix, void* node, float x);
 
     constexpr uintptr_t IDA_IMAGE_BASE = 0x140000000ull;
+    constexpr size_t COMPONENT_NAME = 0x20;
+    constexpr size_t COMPONENT_PARENT = 0x38;
+    constexpr size_t COMPONENT_TYPE = 0x4A;
+    constexpr size_t COMPONENT_WORLD_VISIBLE = 0x4B;
+    constexpr uint8_t COMPONENT_MODEL = 1;
+    constexpr uint8_t COMPONENT_LAYOUT = 2;
+    constexpr uint32_t MAX_COMPONENT_DEPTH = 12;
     constexpr size_t MODEL_ROOT = 0x80;
+    constexpr size_t MODEL_FLAGS = 0x74;
     constexpr size_t MODEL_NODE_COUNT = 0x90;
     constexpr size_t MODEL_NODES = 0x98;
     constexpr size_t NODE_PARENT = 0x10;
+    constexpr size_t NODE_VISIBLE = 0x8;
     constexpr size_t NODE_TRANSLATION = 0x20;
     constexpr size_t NODE_SIZE = 0x40;
     constexpr size_t NODE_NAME = 0x6C;
@@ -54,6 +64,11 @@ namespace
         TAB_SLIDE,
         TEXT_RIGHT_EDGE,
         REFLECT,
+        TUTORIAL_ARROW,
+        FIXED_X,
+        FACILITY_ACTION,
+        MIN_X,
+        POSITIVE_X,
     };
 
     struct NodeRule
@@ -84,10 +99,50 @@ namespace
         SCREEN_PLAYER,
         SCREEN_HINT,
         SCREEN_TABBAR,
+        SCREEN_DEVELOP_REQUIREMENTS,
+        SCREEN_LOADOUT_LIST,
         SCREEN_COUNT,
     };
 
     const ModelRule kRules[] = {
+        // UI_mb_cmn_mark_new: only menu-item tutorial arrows are flipped. Tabs
+        // share this model but keep their authored direction (see IsMenuItemIndicator).
+        { 0xC9ECEA14, SCREEN_NONE, false,
+          { { 0x2E2287B9, TUTORIAL_ARROW }, { 0xD8426E9C, TUTORIAL_ARROW } } },
+        // Restore only the primary/secondary weapon-card anchors in sortie.
+        // Support weapons, items, and the card contents keep their RTL layout.
+        { 0xF86C6837, SCREEN_NONE, false,
+          { { 0xB50B2CD5, FIXED_X, -8.4f }, { 0xE57C144E, FIXED_X, 8.4f } } },
+        { 0x8C9B7ACD, SCREEN_NONE, false,
+          { { 0xB50B2CD5, FIXED_X, -8.4f }, { 0xE57C144E, FIXED_X, 8.4f } } },
+        // Move the complete facility requirements panel from [-53, -8.4]
+        // to [8.4, 53], retaining its internal RTL layout and slide animation.
+        { 0xE758A8F0, SCREEN_NONE, false, { { 0xF4A2CB6A, MOVE, 61.4f } } },
+        // UI_common_condition: mirror the facility-development table within
+        // its 44.6-wide background. Other uses are excluded by the owner check.
+        { 0x8D8FA900, SCREEN_DEVELOP_REQUIREMENTS, false,
+          { { 0xB642FF95, TEXT_FLIP }, { 0x1115196C, TEXT_FLIP } } },
+        { 0xB0E744F4, SCREEN_DEVELOP_REQUIREMENTS, false,
+          { { 0x0F715AA0, TEXT_FLIP }, { 0xA8660BB1, TEXT_FLIP },
+            { 0x30E47AD2, POINT }, { 0x892E1722, POINT } } },
+        // UI_mb_loadout: mirror only the name/GMP columns inside the table.
+        { 0x11ADB579, SCREEN_LOADOUT_LIST, false,
+          { { 0xEF4B69E2, TEXT_FLIP }, { 0xD5FDC92E, TEXT_FLIP } } },
+        { 0xA6A4A02E, SCREEN_LOADOUT_LIST, false,
+          { { 0xBCA09A56, TEXT_FLIP }, { 0x7B901B83, TEXT_FLIP } } },
+        // UI_mb_loadout_layout: swap the iDroid list and equipment preview as
+        // complete panels, retaining their internal layout and vertical position.
+        { 0x92E06D04, SCREEN_NONE, false,
+          { { 0x8A1E4CD2, MOVE, 58.0f }, { 0xA866C26A, MOVE, -64.2f } } },
+        // The item selector rewrites these anchors while changing categories.
+        // Reapply its authored RTL positions after those native updates.
+        { 0xD74322A4, SCREEN_NONE, false,
+          { { 0xA866C26A, FIXED_X, -56.6f }, { 0x8A1E4CD2, FIXED_X, 4.32f },
+            { 0xFB0F8923, FIXED_X, 4.32f }, { 0xE27ABEB5, MIN_X, 49.0f },
+            { 0x88CA15A8, FIXED_X, 12.83f } } },
+        // Both PF information reload animations retain a leftward X offset.
+        // Mirror its live magnitude, preserving their easing and timing.
+        { 0x806AAD92, SCREEN_NONE, false, { { 0xDBD4CD48, POSITIVE_X } } },
         { 0x2896156D, SCREEN_CASSETTE, true,
           { { 0x6E0C5B33, POINT }, { 0x642125FD, POINT, 3.3f }, { 0x7C353E65, TEXT_KEEP } } },
         { 0x35E94D81, SCREEN_CASSETTE, false,
@@ -131,11 +186,14 @@ namespace
         { 0x4B31D10D, SCREEN_DISPATCH, true,
           { { 0x16EC3B70, TEXT_FLIP }, { 0x6A1DA614, POINT }, { 0x15CA0612, TEXT_FLIP }, { 0x63972DE7, MESH_FLIP, -1.5f },
             { 0x356D571B, TEXT_FLIP, -1.5f }, { 0x6E5608FB, POINT, -1.5f }, { 0x451C8536, POINT, -1.5f }, { 0x201F5CD6, POINT },
-            { 0x1C6CDC19, TEXT_KEEP, -3.9f }, { 0x649DAA33, TEXT_KEEP_RIGHT }, { 0x6E0C5B33, POINT }, { 0x30E47AD2, POINT },
+            { 0x1C6CDC19, TEXT_KEEP, -1.95f }, { 0x649DAA33, TEXT_KEEP_RIGHT }, { 0x6E0C5B33, POINT }, { 0x30E47AD2, POINT },
             { 0x6835E3D3, POINT }, { 0xB3CC0342, POINT, -9.4f }, { 0xA8138024, POINT } } },
 
         { 0x546429E3, SCREEN_FULTON, true,
-          { { 0xAA981292, TEXT_MOVE_RIGHT, 4.0f }, { 0xF08A4AAC, MOVE, -10.5f }, { 0x9F653494, TEXT_MOVE_LEFT, -2.0f } } },
+          { { 0xAA981292, TEXT_MOVE_RIGHT, 4.0f }, { 0xF08A4AAC, MOVE, -10.5f }, { 0x9F653494, TEXT_MOVE_LEFT, -2.0f },
+            // Move the complete first key-help slot with the facility requirements.
+            // Its authored inset and all other screens' key-help slots stay intact.
+            { 0x46EFFD8A, FACILITY_ACTION, 61.4f } } },
 
         { 0x1800103E, SCREEN_SKILL, true,
           { { 0xE1A7F729, POINT }, { 0x20F2AC24, TEXT_FLIP }, { 0x76AE2697, TEXT_MOVE_RIGHT, 1.2471f } } },
@@ -258,6 +316,7 @@ namespace
         bool aligned;
         bool flipped;
         float authoredScaleX;
+        bool infiniteReserve = false;
     };
 
     struct Geometry
@@ -276,7 +335,10 @@ namespace
     GetUix_t gGetUix = nullptr;
     SRWLOCK gLock = SRWLOCK_INIT;
     std::unordered_map<uint8_t*, NodeState> gStates;
-    const float kScreenAxis[SCREEN_COUNT] = { 21.6f, 28.33f, 29.8f, 26.5f, 45.1f, 8.8235f, 25.1f, 1.1f, 0.0f };
+    std::unordered_set<uint8_t*> gTutorialArrows;
+    const float kScreenAxis[SCREEN_COUNT] = {
+        21.6f, 28.33f, 29.8f, 26.5f, 45.1f, 8.8235f, 25.1f, 1.1f, 0.0f, 22.3f, 21.0f
+    };
     float gAxis[SCREEN_COUNT] = {};
     bool gAxisKnown[SCREEN_COUNT] = {};
     std::atomic<int> gLogBudget{ 24 };
@@ -287,6 +349,10 @@ namespace
     TabSpanMemo gTabSpans[MAX_TAB_SPANS] = {};
     float gTabSlide = 0.0f;
     std::atomic<int> gTabLogBudget{ 16 };
+    constexpr uint32_t BASE_FACILITIES_ROOT = 0xE758A8F0;
+    constexpr ULONGLONG BASE_FACILITIES_TTL_MS = 250;
+    const uint8_t* gBaseFacilitiesModel = nullptr;
+    ULONGLONG gBaseFacilitiesTick = 0;
 
     bool IsArabicSafe()
     {
@@ -341,6 +407,110 @@ namespace
         {
             return false;
         }
+    }
+
+    bool IsVisibleBaseFacilities(const uint8_t* model)
+    {
+        if (!model)
+            return false;
+        __try
+        {
+            const uint8_t* root = *reinterpret_cast<const uint8_t* const*>(model + MODEL_ROOT);
+            // Match Model::Draw's enabled, local-visible, and inherited-visible
+            // checks; hidden but still loaded windows must not move common UI.
+            return root && *reinterpret_cast<const uint32_t*>(root + NODE_NAME) == BASE_FACILITIES_ROOT &&
+                   (*reinterpret_cast<const uint32_t*>(model + MODEL_FLAGS) & 1) != 0 &&
+                   (model[COMPONENT_WORLD_VISIBLE] & 1) != 0 && (root[NODE_VISIBLE] & 1) != 0;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    bool IsBaseFacilitiesActive()
+    {
+        // Both this state and its callers are protected by gLock. Rechecking the
+        // retained model closes the gate as soon as the window becomes hidden;
+        // the timeout also bounds its lifetime when the model stops drawing.
+        return gBaseFacilitiesTick && GetTickCount64() - gBaseFacilitiesTick <= BASE_FACILITIES_TTL_MS &&
+               IsVisibleBaseFacilities(gBaseFacilitiesModel);
+    }
+
+    bool IsMenuItemIndicator(const uint8_t* model)
+    {
+        __try
+        {
+            const uint8_t* owner = *reinterpret_cast<const uint8_t* const*>(model + COMPONENT_PARENT);
+            for (uint32_t depth = 0; owner && depth < MAX_COMPONENT_DEPTH; ++depth)
+            {
+                if (owner[COMPONENT_TYPE] == COMPONENT_MODEL)
+                {
+                    const uint8_t* root = *reinterpret_cast<const uint8_t* const*>(owner + MODEL_ROOT);
+                    if (!root)
+                        return false;
+                    const uint32_t name = *reinterpret_cast<const uint32_t*>(root + NODE_NAME);
+                    // Stop at the nearest owning model so a tab inside a larger
+                    // menu cannot inherit the menu item's arrow direction.
+                    return name == 0x1FDAC6EF || name == 0xA6EC01DD; // UI_mb_menu_main / UI_mb_menu_sub
+                }
+                if (owner[COMPONENT_TYPE] != COMPONENT_LAYOUT)
+                    return false;
+                owner = *reinterpret_cast<const uint8_t* const*>(owner + COMPONENT_PARENT);
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+        return false;
+    }
+
+    bool IsSortieLoadout(const uint8_t* model)
+    {
+        __try
+        {
+            const uint8_t* owner = *reinterpret_cast<const uint8_t* const*>(model + COMPONENT_PARENT);
+            for (uint32_t depth = 0; owner && depth < MAX_COMPONENT_DEPTH; ++depth)
+            {
+                const uint8_t type = owner[COMPONENT_TYPE];
+                if (type != COMPONENT_MODEL && type != COMPONENT_LAYOUT)
+                    return false;
+                // The sortie window loads UI_missionprep2 as D9D4CE5B. Respawn
+                // uses the same model files under a different layout name.
+                if (type == COMPONENT_LAYOUT &&
+                    *reinterpret_cast<const uint32_t*>(owner + COMPONENT_NAME) == 0xD9D4CE5B)
+                    return true;
+                owner = *reinterpret_cast<const uint8_t* const*>(owner + COMPONENT_PARENT);
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+        return false;
+    }
+
+    bool IsBaseDevelopmentRequirements(const uint8_t* model)
+    {
+        __try
+        {
+            const uint8_t* owner = *reinterpret_cast<const uint8_t* const*>(model + COMPONENT_PARENT);
+            for (uint32_t depth = 0; owner && depth < MAX_COMPONENT_DEPTH; ++depth)
+            {
+                const uint8_t type = owner[COMPONENT_TYPE];
+                if (type != COMPONENT_MODEL && type != COMPONENT_LAYOUT)
+                    return false;
+                // UI_mb_base_management names this section 834D1539. Area
+                // purchasing shares the condition models under another name.
+                if (type == COMPONENT_LAYOUT &&
+                    *reinterpret_cast<const uint32_t*>(owner + COMPONENT_NAME) == 0x834D1539)
+                    return true;
+                owner = *reinterpret_cast<const uint8_t* const*>(owner + COMPONENT_PARENT);
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+        return false;
     }
 
     bool ReadGeometry(uint8_t* node, bool text, Geometry& g)
@@ -462,6 +632,16 @@ namespace
         if (current != -state.authoredScaleX)
             WriteScaleX(node, -state.authoredScaleX);
         state.flipped = true;
+    }
+
+    void RestoreMesh(uint8_t* node, NodeState& state)
+    {
+        if (!state.flipped)
+            return;
+        float scale = 0.0f;
+        if (state.authoredScaleX > 0.0f && ReadScaleX(node, scale) && scale == -state.authoredScaleX)
+            WriteScaleX(node, state.authoredScaleX);
+        state.flipped = false;
     }
 
     void KeepRightWhenFits(const Geometry& g)
@@ -608,12 +788,50 @@ namespace
                     WriteAlign(nodes[i], state.authoredLine, state.authoredBlock);
                 state.aligned = false;
             }
-            if (state.flipped)
+            RestoreMesh(nodes[i], state);
+        }
+    }
+
+    // UI_itemselector_msnprep_layout is shared by sortie and respawn. The
+    // native category refresh can reintroduce the RTL anchors after a file
+    // conversion, or while Model::file is absent. Undo only the exact five
+    // authored X values, preserving all animation and other custom offsets.
+    void RestoreSelectorAnchors(uint8_t* const* nodes, uint32_t count)
+    {
+        if (count != 10)
+            return;
+        struct Anchor { int index; uint32_t name; float rtl, original; };
+        constexpr Anchor anchors[] = {
+            { 4, 0xA866C26A, -56.6f,  21.5f },
+            { 5, 0x8A1E4CD2,   4.32f, -49.5f },
+            { 6, 0xFB0F8923,   4.32f, -49.5f },
+            { 8, 0xE27ABEB5,  49.0f,  -47.0f },
+            { 9, 0x88CA15A8,  12.83f, -49.5f }
+        };
+        for (const auto& anchor : anchors)
+        {
+            uint32_t name = 0;
+            if (!nodes[anchor.index] || !ReadName(nodes[anchor.index], name) || name != anchor.name)
+                return;
+        }
+        for (const auto& anchor : anchors)
+        {
+            uint8_t* node = nodes[anchor.index];
+            float x = 0;
+            if (!ReadLocalX(node, x))
+                continue;
+            const bool respawn = anchor.name == 0xE27ABEB5 && std::fabs(x - 50.6f) <= 0.0001f;
+            if (!respawn && std::fabs(x - anchor.rtl) > 0.0001f)
+                continue;
+            SetLocalX(node, anchor.original);
+            if (respawn)
             {
-                float scale = 0.0f;
-                if (state.authoredScaleX > 0.0f && ReadScaleX(nodes[i], scale) && scale == -state.authoredScaleX)
-                    WriteScaleX(nodes[i], state.authoredScaleX);
-                state.flipped = false;
+                // Remember the wider respawn tab for a reverse switch with
+                // the same still-live, unbound model. MIN_X reads authoredX.
+                NodeState& state = StateFor(node, anchor.name, x, 0, 0);
+                state.authoredX = x;
+                state.writtenX = anchor.original;
+                state.moved = false;
             }
         }
     }
@@ -888,6 +1106,16 @@ namespace
     void Apply(const ModelRule& rule, uint8_t* const* nodes, uint32_t count, const float* param,
                const uint8_t* model)
     {
+        if ((rule.root == 0xF86C6837 || rule.root == 0x8C9B7ACD) && !IsSortieLoadout(model))
+        {
+            Restore(nodes, count);
+            return;
+        }
+        if (rule.screen == SCREEN_DEVELOP_REQUIREMENTS && !IsBaseDevelopmentRequirements(model))
+        {
+            Restore(nodes, count);
+            return;
+        }
         if (rule.screen == SCREEN_TABBAR)
         {
             float axis = 0.0f;
@@ -969,6 +1197,20 @@ namespace
             NodeState& state = it->second;
 
             const Policy policy = g.rule->policy;
+            if (policy == FACILITY_ACTION && !IsBaseFacilitiesActive())
+            {
+                uint8_t* node = g.node;
+                Restore(&node, 1);
+                continue;
+            }
+            if (policy == TUTORIAL_ARROW)
+            {
+                if (!g.text && gTutorialArrows.count(g.node) && IsMenuItemIndicator(model))
+                    FlipMesh(g.node, state);
+                else
+                    RestoreMesh(g.node, state);
+                continue; // Keep the indicator's position and all text unchanged.
+            }
             if (g.text && policy == TEXT_KEEP_RIGHT)
                 KeepRightWhenFits(g);
             if (g.text && (policy == TEXT_FLIP || policy == TEXT_RIGHT || policy == TEXT_MOVE_LEFT ||
@@ -1005,7 +1247,22 @@ namespace
             if (policy == MESH_FLIP && !g.text)
                 FlipMesh(g.node, state);
             const bool flipInPlace = policy == MESH_FLIP && !needsAxis && g.rule->shift != 0.0f;
-            if (policy == MOVE || policy == TEXT_MOVE_LEFT || policy == TEXT_MOVE_RIGHT || flipInPlace)
+            if (policy == FIXED_X)
+            {
+                local = g.rule->shift;
+            }
+            else if (policy == MIN_X)
+            {
+                // Respawn authors this category anchor at 50.6, sortie at 49.
+                // Keep either correct right-hand position instead of clamping it.
+                local = state.authoredX < g.rule->shift ? g.rule->shift : state.authoredX;
+            }
+            else if (policy == POSITIVE_X)
+            {
+                local = std::fabs(state.authoredX);
+            }
+            else if (policy == MOVE || policy == FACILITY_ACTION || policy == TEXT_MOVE_LEFT ||
+                     policy == TEXT_MOVE_RIGHT || flipInPlace)
             {
                 local = state.authoredX + g.rule->shift;
             }
@@ -1043,6 +1300,133 @@ namespace
     }
 }
 
+namespace
+{
+    constexpr uint32_t HUD_AMMO = 0xBEB2DC7C;
+    constexpr float HUD_AMMO_X = -9.022815f;
+    // The mirrored text starts at -13.822815. The opaque portion of the
+    // 46479CB6 quad runs to -11.47. Start the slash at -11.22, without
+    // relying on a particular font's space advance or tracking.
+    constexpr float HUD_AMMO_GAP = 2.6f;
+
+    bool MatchesAmmoText(const uint8_t* node, float& x)
+    {
+        __try
+        {
+            const auto* parent = *reinterpret_cast<const uint8_t* const*>(node + NODE_PARENT);
+            const uint32_t font = *reinterpret_cast<const uint32_t*>(node + 0x9C);
+            // The default and respawn copies use different palette names.
+            return parent && *reinterpret_cast<const uint32_t*>(parent + NODE_NAME) == 0xA3B0E946 &&
+                   (font == 0x72077871 || font == 0x0AC525C3) && node[0x72] == 3 && node[TEXT_LINE_ALIGN] == 0 &&
+                   *reinterpret_cast<const uint32_t*>(node + NODE_NAME) == HUD_AMMO &&
+                   *reinterpret_cast<const float*>(node + TEXT_SCALE) == 48.0f &&
+                   *reinterpret_cast<const float*>(node + TEXT_SCALE + 4) == 16.0f &&
+                   std::fabs(*reinterpret_cast<const float*>(node + TEXT_AREA_LEFT) + 0.1f) < 0.0001f &&
+                   std::fabs(*reinterpret_cast<const float*>(node + NODE_TRANSLATION + 4) - 0.67f) < 0.001f &&
+                   ReadLocalX(node, x) && (std::fabs(x - HUD_AMMO_X) < 0.001f ||
+                                           std::fabs(x - (HUD_AMMO_X + HUD_AMMO_GAP)) < 0.001f);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    bool ActiveAmmoMesh(const uint8_t* text, const uint8_t* mesh)
+    {
+        __try
+        {
+            const auto* group = *reinterpret_cast<const uint8_t* const*>(mesh + NODE_PARENT);
+            // A recycled node may still have a prior entry in gStates.
+            // Only shift an actual reserve placeholder on this draw.
+            const auto* units = *reinterpret_cast<const uint8_t* const*>(text + 0x138);
+            if (!units || *reinterpret_cast<const uint32_t*>(text + 0x140) != 1)
+                return false;
+            const char* label = *reinterpret_cast<const char* const*>(units);
+            if (!label || label[0] != '/' || label[1] < '0' || label[1] > '9')
+                return false;
+            return group && mesh[0x72] == 2 && (mesh[NODE_VISIBLE] & group[NODE_VISIBLE] & text[NODE_VISIBLE] & 1) &&
+                   *reinterpret_cast<const uint32_t*>(group + NODE_NAME) == 0xDBD44DDF &&
+                   *reinterpret_cast<const void* const*>(group + NODE_PARENT) ==
+                   *reinterpret_cast<const void* const*>(text + NODE_PARENT) &&
+                   std::fabs(*reinterpret_cast<const float*>(mesh + NODE_TRANSLATION) + 12.664322f) < 0.001f &&
+                   std::fabs(*reinterpret_cast<const float*>(mesh + NODE_TRANSLATION + 4) - 1.575299f) < 0.001f &&
+                   std::fabs(*reinterpret_cast<const float*>(mesh + NODE_SIZE) - 43.64693f) < 0.001f &&
+                   *reinterpret_cast<const float*>(mesh + 0x5C) > 0.0f;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    void PlaceHudReserve(uint8_t* const* nodes, uint32_t count)
+    {
+        uint8_t* text = nullptr;
+        uint8_t* mesh = nullptr;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            uint32_t name = 0;
+            if (!nodes[i] || !ReadName(nodes[i], name))
+                continue;
+            if (name == HUD_AMMO) text = nodes[i];
+            if (name == 0x46479CB6) mesh = nodes[i];
+            if (text && mesh) break;
+        }
+        const auto it = gStates.find(text);
+        if (!text || it == gStates.end() || it->second.name != HUD_AMMO)
+            return;
+        NodeState& state = it->second;
+        float x = 0.0f;
+        if (!state.infiniteReserve || !mesh || !MatchesAmmoText(text, x) || !ActiveAmmoMesh(text, mesh))
+        {
+            if (state.moved)
+                Restore(&text, 1);
+            return;
+        }
+        const float target = state.authoredX + HUD_AMMO_GAP;
+        if (std::fabs(x - target) > EPSILON)
+            SetLocalX(text, target);
+        state.writtenX = target;
+        state.moved = true;
+    }
+}
+
+// Called at the existing text submission point. The mesh may be hidden for
+// special equipment, so leave visibility to the game and check it at draw.
+bool SetHudInfiniteReserve(uint8_t* node, bool infinite)
+{
+    if (!gGetUix)
+        return false;
+    float x = 0.0f;
+    if (infinite && !MatchesAmmoText(node, x))
+        infinite = false;
+    AcquireSRWLockExclusive(&gLock);
+    auto it = gStates.find(node);
+    if (infinite && std::fabs(x - HUD_AMMO_X) < 0.001f)
+        StateFor(node, HUD_AMMO, x, 0, 0).infiniteReserve = true;
+    else if (it != gStates.end() && it->second.name == HUD_AMMO)
+        it->second.infiniteReserve = infinite;
+    else
+        infinite = false;
+    ReleaseSRWLockExclusive(&gLock);
+    return infinite;
+}
+
+// DisplayOn selects the atlas cell; drawing applies its direction so a language
+// switch also updates an indicator whose notice flags have not changed.
+void SetLayoutTutorialArrow(uint8_t* node, bool tutorial)
+{
+    if (!node)
+        return;
+    AcquireSRWLockExclusive(&gLock);
+    if (tutorial)
+    {
+        if (gTutorialArrows.size() >= MAX_TRACKED_NODES)
+            gTutorialArrows.clear();
+        gTutorialArrows.insert(node);
+    }
+    else
+    {
+        gTutorialArrows.erase(node);
+    }
+    ReleaseSRWLockExclusive(&gLock);
+}
+
 void ApplyArabicLayoutMirror(uint8_t* model, const void* param)
 {
     if (!model || !gIsArabLanguage)
@@ -1067,16 +1451,27 @@ void ApplyArabicLayoutMirror(uint8_t* model, const void* param)
         return;
     const bool arabic = IsArabicSafe();
     AcquireSRWLockExclusive(&gLock);
+    if (rootName == BASE_FACILITIES_ROOT)
+    {
+        const bool visible = arabic && IsVisibleBaseFacilities(model);
+        gBaseFacilitiesModel = visible ? model : nullptr;
+        gBaseFacilitiesTick = visible ? GetTickCount64() : 0;
+    }
     if (arabic)
     {
         gWasArabic = true;
         if (IsListFrame(rootName))
             RegisterListFrame(nodes, count, placement);
         Apply(*rule, nodes, count, placement, model);
+        if (rootName == 0xCCCBCA31)
+            PlaceHudReserve(nodes, count);
     }
-    else if (gWasArabic)
+    else
     {
-        Restore(nodes, count);
+        if (gWasArabic)
+            Restore(nodes, count);
+        if (rootName == 0xD74322A4)
+            RestoreSelectorAnchors(nodes, count);
     }
     ReleaseSRWLockExclusive(&gLock);
 }
@@ -1091,6 +1486,7 @@ namespace
     constexpr float CORNER_MIRROR_MIN_X = 20.0f;
     constexpr size_t PARAM_FLOATS = 16;
     constexpr size_t PARAM_SCALE_X = 8;
+    constexpr size_t PARAM_SCALE_Y = 9;
     std::atomic<ULONGLONG> gPfPageTick{ 0 };
     std::atomic<int> gPfLogBudget{ 3 };
     std::atomic<int> gCornerLogBudget{ 6 };
@@ -1122,6 +1518,27 @@ namespace
             return false;
         }
     }
+
+    bool IsMirroredStatGauge(const uint8_t* model, uint32_t root)
+    {
+        // These gauge models are also used elsewhere. Only the instances in
+        // item statistics and the two mirrored staff-detail rows grow left.
+        if (root != 0x5EB54CDB && root != 0x14746F39)
+            return false;
+        __try
+        {
+            const uint8_t* owner = *reinterpret_cast<const uint8_t* const*>(model + COMPONENT_PARENT);
+            if (!owner || owner[COMPONENT_TYPE] != COMPONENT_LAYOUT)
+                return false;
+            const uint32_t name = *reinterpret_cast<const uint32_t*>(owner + COMPONENT_NAME);
+            return name == 0x54B521F4 || name == 0xBC56560F ||
+                   (root == 0x5EB54CDB && (name == 0x052DD671 || name == 0x4DB302B8));
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
 }
 
 const void* ArabicDrawParam(uint8_t* model, const void* param, float* scratch)
@@ -1132,6 +1549,37 @@ const void* ArabicDrawParam(uint8_t* model, const void* param, float* scratch)
     uint8_t* const* nodes = nullptr;
     if (!ReadRoot(model, rootName, count, nodes))
         return param;
+    if (IsMirroredStatGauge(model, rootName))
+    {
+        float values[PARAM_FLOATS];
+        if (!ReadParamBlock(param, values) || !std::isfinite(values[PARAM_SCALE_Y]))
+            return param;
+        // UI draw parameters are translation, quaternion, scale and color.
+        // Gauge vertices run along local +Y. Their internal nodes rotate that
+        // axis by -90 degrees around Z before drawing. The engine composes
+        // rotations and scales separately, so negating X reflects thickness,
+        // not length. Normalize the placement and reflect local Y instead;
+        // this also reflects the comparison mesh's animated Y start offset.
+        // Preserve the X tilt inherited from the iDroid/selection panel.
+        const float norm = values[4]*values[4] + values[5]*values[5] + values[6]*values[6] + values[7]*values[7];
+        if (!std::isfinite(norm) || std::fabs(norm - 1.0f) > EPSILON)
+            return param;
+        const bool identity = std::fabs(values[5]) < EPSILON && std::fabs(values[6]) < EPSILON;
+        const bool halfTurn = std::fabs(values[4]) < EPSILON && std::fabs(values[7]) < EPSILON;
+        if (!identity && !halfTurn)
+            return param;
+        std::memcpy(scratch, values, sizeof(values));
+        if (halfTurn)
+        {
+            // q * inverse(Y180): [0,y,z,0] -> [z,0,0,y].
+            scratch[4] = values[6];
+            scratch[5] = scratch[6] = 0.0f;
+            scratch[7] = values[5];
+        }
+        scratch[PARAM_SCALE_X] = std::fabs(values[PARAM_SCALE_X]);
+        scratch[PARAM_SCALE_Y] = -std::fabs(values[PARAM_SCALE_Y]);
+        return scratch;
+    }
     const ULONGLONG now = GetTickCount64();
     if (rootName == PF_RATING_PAGE_ROOT)
         gPfPageTick.store(now);
@@ -1198,6 +1646,9 @@ void ShutdownArabicLayoutMirror()
 {
     AcquireSRWLockExclusive(&gLock);
     gStates.clear();
+    gTutorialArrows.clear();
+    gBaseFacilitiesModel = nullptr;
+    gBaseFacilitiesTick = 0;
     for (int i = 0; i < SCREEN_COUNT; ++i)
     {
         gAxisKnown[i] = false;

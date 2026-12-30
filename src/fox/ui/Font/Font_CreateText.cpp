@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <unordered_map>
 #include <vector>
 #include "MinHook.h"
 #include "log.h"
 #include "AddressSet.h"
+#include "WeaponNameSpacing.h"
 
 namespace
 {
@@ -434,6 +436,76 @@ namespace
         }
     }
 
+    void RestoreWeaponSpaces(uintptr_t font, const char* text, float width, float* xy, float* penX)
+    {
+        if (!WeaponNameSpacing::Active() || !text || !*text || width <= 0.0f || !std::strchr(text, ' '))
+            return;
+        size_t length = 0;
+        size_t first = MAX_SPACED_GLYPHS;
+        size_t last = 0;
+        for (; text[length]; ++length)
+        {
+            const auto byte = static_cast<unsigned char>(text[length]);
+            if (byte < 0x20 || byte > 0x7E || length >= MAX_SPACED_GLYPHS)
+                return;
+            if (byte != ' ')
+            {
+                if (first == MAX_SPACED_GLYPHS)
+                    first = length;
+                last = length;
+            }
+        }
+        if (first >= last)
+            return;
+
+        const FontRecord* space = nullptr;
+        FontView view{};
+        if (ReadFont(font, view) && view.emW == 34 && view.emH == 34 && view.cellW == 39 && view.cellH == 46)
+            space = FindRecord(view, ' ');
+        if (!space || space->code != ' ' || space->padLeft != 15 || space->padRight != 16)
+            return;
+
+        // Arabic Prog 34p measures a space at 8 font units. The stock
+        // weapon title font advances 23 units at the same 34-unit em.
+        constexpr float stockSpace = 23.0f;
+        const float sourceSpace = static_cast<float>(view.cellW - space->padLeft - space->padRight);
+        const float extra = width / view.emW * (stockSpace - sourceSpace);
+        float shift = 0.0f;
+        for (size_t i = 0; i < length; ++i)
+        {
+            float* quad = xy ? xy + i * FLOATS_PER_GLYPH : nullptr;
+            if (quad)
+            {
+                quad[0] += shift;
+                quad[2] += shift;
+                quad[4] += shift;
+                quad[6] += shift;
+            }
+            if (text[i] == ' ' && i > first && i < last)
+            {
+                shift += extra;
+                if (quad)
+                {
+                    quad[4] += extra;
+                    quad[6] += extra;
+                }
+            }
+        }
+        if (penX)
+            *penX += shift;
+    }
+
+    void RestoreWeaponSpacesSafe(uintptr_t font, const char* text, float width, float* xy, float* penX)
+    {
+        __try
+        {
+            RestoreWeaponSpaces(font, text, width, xy, penX);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+    }
+
     std::atomic<int> gSpacingLogBudget{ 2 };
 
     uint8_t __fastcall hkCreateText(uintptr_t font, const char* text, float width, float height, float space, float* xy,
@@ -448,6 +520,7 @@ namespace
             Log("[fox::ui::Font::CreateText] letter spacing %.1f kept for Latin and digits only, Arabic letters keep their joins\n",
                 space);
         }
+        RestoreWeaponSpacesSafe(font, text, width, xy, penX);
         if (!MayContainMark(reinterpret_cast<const unsigned char*>(text)))
             return result;
         PlaceMarksSafe(font, text, width, space, height, xy, penX);

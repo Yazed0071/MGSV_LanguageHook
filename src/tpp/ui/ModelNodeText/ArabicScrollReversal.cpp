@@ -1671,10 +1671,46 @@ static bool IsDigitField(const char* from, const char* to)
     return digit;
 }
 
+bool SetHudInfiniteReserve(uint8_t* node, bool infinite);
+
+// The equipment card reserves the right end with spaces. Its infinity sign
+// is a mesh, not a glyph. Keep the native buffer intact and only submit
+// "/<loaded>" to a matching mirrored card. A later update clears the gap.
+static const char* HudInfiniteCount(void* node, const char* text, bool rtl)
+{
+    char source[11] = {}; // engine buffer is 10 bytes including NUL, detect longer custom strings
+    const char* kept = nullptr;
+    if (rtl && SafeCopyCString(text, source, sizeof(source)))
+    {
+        size_t digits = 0;
+        while (source[digits] >= '0' && source[digits] <= '9')
+            ++digits;
+        if (digits >= 1 && digits <= 4 && source[digits] == '/' && !(digits > 1 && source[0] == '0'))
+        {
+            const char* reserve = source + digits + 1;
+            const size_t spaces = std::strspn(reserve, " ");
+            if (spaces >= 3 && spaces <= 5 && digits + 1 + spaces < 10 && reserve[spaces] == '\0')
+            {
+                char out[6] = { '/' };
+                std::memcpy(out + 1, source, digits);
+                kept = KeepCountLimitText(out);
+            }
+        }
+    }
+    return SetHudInfiniteReserve(static_cast<uint8_t*>(node), kept != nullptr) ? kept : nullptr;
+}
+
 static const char* CountLimitFirst(void* node, const char* text)
 {
     uint32_t name = 0;
-    if (!node || !text || !SafeReadU32(reinterpret_cast<char*>(node) + OFF_NODE_NAME, name))
+    if (!node || !SafeReadU32(reinterpret_cast<char*>(node) + OFF_NODE_NAME, name))
+        return nullptr;
+    if (name == 0xBEB2DC7C)
+    {
+        if (const char* infinite = HudInfiniteCount(node, text, IsArabicSafe()))
+            return infinite;
+    }
+    if (!text)
         return nullptr;
     size_t row = 0;
     while (row < _countof(kCountLimitNodes) && kCountLimitNodes[row] != name)

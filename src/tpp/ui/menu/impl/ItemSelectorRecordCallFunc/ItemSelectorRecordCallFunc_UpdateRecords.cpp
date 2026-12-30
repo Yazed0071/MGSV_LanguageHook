@@ -8,6 +8,7 @@
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
+#include "OutfitName.h"
 
 namespace
 {
@@ -177,7 +178,7 @@ static std::string RewriteRecordTextArabic(const std::string& src)
 }
 
 /* Reapplies the patched main record text to the node at +0x88. thisPtr = ItemSelectorRecordCallFunc*. */
-static bool ReapplyMainRecordText(void* thisPtr)
+static bool ReapplyMainRecordText(void* thisPtr, const char* fullName = nullptr)
 {
     if (!thisPtr)
         return false;
@@ -207,7 +208,7 @@ static bool ReapplyMainRecordText(void* thisPtr)
         if (!fn708)
             return false;
 
-        const char* text = reinterpret_cast<const char*>(base + 0x19F);
+        const char* text = fullName ? fullName : reinterpret_cast<const char*>(base + 0x19F);
         fn708(reinterpret_cast<void*>(uiObj), node, textUnit, text, 1);
         return true;
     }
@@ -215,6 +216,49 @@ static bool ReapplyMainRecordText(void* thisPtr)
     {
         return false;
     }
+}
+
+// Some selector paths format through a 64-byte field. Never enlarge that
+// field. Only recover an unambiguous clipped name actually sent to this row.
+static const char* FullOutfitName(uint8_t* base)
+{
+    __try
+    {
+        const char* text = OutfitName::Read(*reinterpret_cast<uint8_t**>(base + 0x88));
+        if (!text || *text != '(' || OutfitName::IsSuit(text))
+            return nullptr;
+        const size_t n = strnlen(text, 64);
+        if (n < 60 || n >= 64 || memcmp(text, base + 0x19F, n))
+            return nullptr;
+        // Parenthesized suit variants in tpp_item, by name_st_ number.
+        constexpr uint64_t names[] = {
+            // 19081, 19085, 19086
+            0x5BC244943576, 0x477ABE3E094A, 0x9E6909FA9E8F,
+            // 19151 .. 19162
+            0x9E2793C91795, 0x0E4D96DD9D7A, 0xB4FE7B58A50B, 0x2E618C41E993,
+            0x9DB2514BA7F1, 0x79BF3A73F50E, 0x7CC89079B173, 0x7C60BB8D3C57,
+            0x4D7CA60C3436, 0xD3350EBEA068, 0xE597AB60FE30, 0xA02C65259E22,
+            // 19163 .. 19186 (Goblin and Megalodon)
+            0x2BBDC2BB65D6, 0xC28539FD95F8, 0x54553DCEA72D, 0xCF0FF0872D95,
+            0x05527DDE898F, 0x5EF38B58D03A, 0xCF1457CAD531, 0xDE1792C7B1C3,
+            0xA5EBC5BF7DD8, 0xEF709CC1FC72, 0xFE367E07AB9E, 0x49FD6B7DAE28,
+            0xA30B08B68FA9, 0xF5EFC4096604, 0x1F86E803FC5D, 0xB28585D5410B,
+            0x48C3705FC391, 0x38D1E5188076, 0x8E6ECF7E2A1D, 0x5CB05778C9A3,
+            0xDFEAA1754087, 0x6FB4DC0EF98B, 0x072016F1E248, 0xE4420E6DEE38
+        };
+        const char* match = nullptr;
+        for (auto id : names)
+        {
+            const char* value = RL_LangText(id);
+            if (!OutfitName::IsSuit(value) || strnlen(value, 64) < 64 || memcmp(value, text, n))
+                continue;
+            if (match)
+                return nullptr;
+            match = value;
+        }
+        return match;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 
 /* Applies the Arabic reorder to the already-built main record buffer. thisPtr = ItemSelectorRecordCallFunc*. */
@@ -225,6 +269,11 @@ static void ApplyArabicUpdateRecordsFix(void* thisPtr)
 
     auto* base = reinterpret_cast<uint8_t*>(thisPtr);
     char* textBuf = reinterpret_cast<char*>(base + 0x19F);
+    if (const char* full = FullOutfitName(base))
+    {
+        ReapplyMainRecordText(thisPtr, full);
+        return;
+    }
 
     std::string before;
     if (!SafeReadCString(textBuf, 0x40, before))

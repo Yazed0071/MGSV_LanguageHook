@@ -8,6 +8,9 @@
 #include "log.h"
 #include "AddressSet.h"
 #include "LanguageProfile.h"
+#include "SubtitleLanguageOverride.h"
+#include "WeaponNameSpacing.h"
+#include "tpp/ui/menu/impl/ItemSelectorRecordCallFunc/OutfitName.h"
 
 void DriveStalledArabicScroll(void* node);
 bool ArabicMarqueeOverflowing(void* node);
@@ -745,12 +748,33 @@ namespace
 
     std::atomic<void*> gTextVtable{ nullptr };
 
+    void DrawRoutedSubtitle(uint8_t* node, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                            uint64_t a6, uint64_t a7)
+    {
+        const ArabicSubtitleCaptionStyleScope captionStyle(node);
+        const ArabicSubtitleGlyphScope captionScope(RL_IsArabicSubtitleNode(node));
+        oDraw(node, a2, a3, a4, a5, a6, a7);
+    }
+
+    void DrawArabicNode(uint8_t* node, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                        uint64_t a6, uint64_t a7)
+    {
+        const WeaponNameSpacing::Scope weaponName(node);
+        oDraw(node, a2, a3, a4, a5, a6, a7);
+    }
+
     void __fastcall hkDraw(uint8_t* node, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
                            uint64_t a7)
     {
         if (!node)
         {
             oDraw(node, a2, a3, a4, a5, a6, a7);
+            return;
+        }
+        RL_RestoreInactiveSubtitleNodeFont(node);
+        if (RL_IsRoutedSubtitleNode(node))
+        {
+            DrawRoutedSubtitle(node, a2, a3, a4, a5, a6, a7);
             return;
         }
         if (!gTextVtable.load(std::memory_order_relaxed))
@@ -766,6 +790,11 @@ namespace
         if (gNumberProbeBudget.load(std::memory_order_relaxed) > 0 && RL_DiagnosticsEnabled())
             ProbeNumberNode(node);
         const bool arabic = IsArabicThisFrame();
+        __try
+        {
+            OutfitName::Fit(node, arabic);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
         if (!arabic)
         {
             PutBackAuthoredStencil(node);
@@ -796,7 +825,7 @@ namespace
         NoteArabicAlignment(node);
         if (flags & FLAG_STENCIL)
             DriveStalledArabicScroll(node);
-        oDraw(node, a2, a3, a4, a5, a6, a7);
+        DrawArabicNode(node, a2, a3, a4, a5, a6, a7);
         AuditArabicTextNode(node);
     }
 
@@ -881,6 +910,11 @@ void KeepArabicLinesRightAlignedWhileShown(void* node, uint32_t leaseMs)
     }
     target->until.store(until);
     gLatestLease.store(until);
+}
+
+bool RL_HasArabicSubtitleDrawScope()
+{
+    return gTarget != nullptr;
 }
 
 bool InstallModelNodeTextDrawArabicAlignHook(HMODULE hGame)
